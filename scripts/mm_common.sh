@@ -60,7 +60,9 @@ OLLAMA_SERVICE_LABEL="local.mac-manager.ollama"
 OLLAMA_SERVICE_PATH="$HOME/Library/LaunchAgents/${OLLAMA_SERVICE_LABEL}.plist"
 OLLAMA_HOMEBREW_SERVICE_LABEL="homebrew.mxcl.ollama"
 OLLAMA_HOMEBREW_SERVICE_PATH="$HOME/Library/LaunchAgents/${OLLAMA_HOMEBREW_SERVICE_LABEL}.plist"
-OLLAMA_HOST="0.0.0.0:11434"
+# Loopback only: the API has no authentication, so nothing beyond this Mac
+# may reach it.
+OLLAMA_HOST="127.0.0.1:11434"
 OLLAMA_LOCAL_API="http://127.0.0.1:11434"
 OLLAMA_PULL_MAX_ATTEMPTS=4
 OLLAMA_PULL_RETRY_DELAY=10

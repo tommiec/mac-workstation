@@ -379,10 +379,14 @@ if command -v ollama >/dev/null 2>&1; then
         check_ok "No conflicting Ollama Homebrew service loaded"
     fi
 
-    if /usr/sbin/lsof -nP -iTCP:11434 -sTCP:LISTEN 2>/dev/null | grep -q 'TCP \*:11434 (LISTEN)'; then
-        check_ok "Ollama LAN binding active on *:11434"
+    # Every listening address must be loopback: the API has no authentication.
+    OLLAMA_LISTEN="$(/usr/sbin/lsof -nP -iTCP:11434 -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 { print $9 }' | sort -u)"
+    if [[ -z "$OLLAMA_LISTEN" ]]; then
+        check_fail "Ollama is not listening on port 11434"
+    elif grep -qvE '^(127\.0\.0\.1|\[::1\]):11434$' <<< "$OLLAMA_LISTEN"; then
+        check_fail "Ollama is reachable beyond this Mac: $(tr '\n' ' ' <<< "$OLLAMA_LISTEN")— run 'mm install'"
     else
-        check_fail "Ollama is not actively listening on the LAN at *:11434"
+        check_ok "Ollama listens on this Mac only ($OLLAMA_LISTEN)"
     fi
 
     OLLAMA_SERVER_VERSION="$(ollama_server_version)"

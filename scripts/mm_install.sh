@@ -11,7 +11,7 @@
 #        ~/.local/bin/mm
 #   2. Installs Homebrew if needed
 #   3. Installs all apps and CLI tools from the Brewfile (brew bundle)
-#   4. Starts Ollama for LAN access and installs the managed models
+#   4. Starts Ollama for this Mac only and installs the managed models
 #   5. Registers mm_auto.sh as a weekly launchd agent
 #        (every Saturday at 02:00)
 #
@@ -142,7 +142,6 @@ OLLAMA_READY=0
 if configure_ollama_service && wait_for_ollama; then
     OLLAMA_READY=1
     log_ok "Ollama Mac Manager service running at $OLLAMA_HOST"
-    log_info "Ollama has no API authentication; expose it only on a trusted LAN"
 else
     log_error "Ollama Mac Manager service setup failed"
 fi

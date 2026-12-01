@@ -74,18 +74,13 @@ proving that safety checks reject invalid states.
 ## Ollama
 
 `mm install` manages Ollama through
-`~/Library/LaunchAgents/local.mac-manager.ollama.plist`, installs the models
-declared in `scripts/mm_common.sh`, and listens on `0.0.0.0:11434` for LAN use.
+`~/Library/LaunchAgents/local.mac-manager.ollama.plist` and installs the models
+declared in `scripts/mm_common.sh`. The Ollama API has no authentication, so it
+listens on `127.0.0.1:11434` only: other devices on the network cannot reach it.
+`mm doctor` fails if it is reachable beyond this Mac.
 
-The Ollama API has no authentication. Use it only on a trusted network, never
-forward port `11434`, and stop the service before joining an untrusted network:
-
-```bash
-launchctl bootout "gui/$(id -u)/local.mac-manager.ollama"
-```
-
-The Mac must be logged in and awake. `mm auto` restarts the service after an
-Ollama upgrade when the running server and installed CLI differ.
+`mm auto` restarts the service after an Ollama upgrade when the running server
+and installed CLI differ.
 
 ## Git identity and hooks
 
