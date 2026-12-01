@@ -1,31 +1,14 @@
 #!/bin/sh
-# Local-only commit message hygiene hook.
+# Blocks generated co-author and assistant attribution trailers. Tool names in
+# the message itself are fine: "Update Gemini cask" is an ordinary commit.
 
 msg_file="$1"
+[ -f "$msg_file" ] || exit 0
 
-if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
-    exit 0
-fi
+# \b keeps "AI" from matching inside "gmail" or "Kai".
+trailer_re='^(Co-authored-by|Generated-by|Created-by|Assisted-by|Pair-programmed-with):.*\b(AI|Bot|Assistant|Agent|Claude|Codex|OpenAI|Anthropic|Gemini|GPT|LLM|Copilot|Aider|Cline|Cursor|Windsurf|Continue|Roo|OpenHands)\b'
 
-blocked_trailer_re='^(Co-authored-by|Co-Authored-By|Generated-by|Generated-By|Created-by|Created-By|Assisted-by|Assisted-By|Pair-programmed-with|Pair-Programmed-With):.*(AI|Bot|Assistant|Agent|Claude|Codex|OpenAI|Anthropic|Gemini|GPT|LLM|Copilot|Aider|Cline|Cursor|Windsurf|Continue|Roo|OpenHands)'
-blocked_tool_re='(Claude|Claude Code|Codex|ChatGPT|OpenAI|Anthropic|Gemini|GitHub Copilot|Aider|Cline|Cursor|Windsurf|Roo Code|OpenHands)'
-
-if grep -Eiq "$blocked_trailer_re" "$msg_file"; then
-    cat >&2 <<'EOF'
-Commit blocked: generated assistant/tool trailer detected.
-
-Remove generated co-author or assistant trailers before committing.
-EOF
+if grep -Eiq "$trailer_re" "$msg_file"; then
+    echo "Commit blocked: remove the generated co-author or assistant trailer." >&2
     exit 1
 fi
-
-if grep -Eiq "$blocked_tool_re" "$msg_file"; then
-    cat >&2 <<'EOF'
-Commit blocked: assistant/tool name detected in the commit message.
-
-Write the commit message in normal project terms: what changed and why.
-EOF
-    exit 1
-fi
-
-exit 0

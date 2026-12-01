@@ -201,6 +201,11 @@ expect_tree_backup_verification() (
         && ! verify_backup "$WORK_DIR/checksum-tree/source" "$WORK_DIR/checksum-tree/backup" >/dev/null 2>&1
 )
 
+commit_msg_accepts() {
+    printf '%s\n' "$1" > "$WORK_DIR/commit-msg"
+    "$CONFIGS_DIR/hooks/commit-msg" "$WORK_DIR/commit-msg" >/dev/null 2>&1
+}
+
 # ── Core backup/restore safeguards ──────────────────────
 
 echo "── core backup/restore safeguards ──"
@@ -219,6 +224,9 @@ expect_logic 0 "failed eject is propagated" expect_failed_eject
 expect_logic 0 "successful eject releases ownership" expect_successful_eject
 expect_logic 0 "backup: file checksum detects drift" expect_file_backup_verification
 expect_logic 0 "backup: tree checksums detect drift" expect_tree_backup_verification
+expect_logic 0 "commit-msg: tool name in subject passes" commit_msg_accepts "Update Gemini cask"
+expect_logic 0 "commit-msg: human co-author passes" commit_msg_accepts $'Fix\n\nCo-authored-by: Kai <kai@gmail.com>'
+expect_logic 1 "commit-msg: assistant trailer is blocked" commit_msg_accepts $'Fix\n\nCo-authored-by: Claude <noreply@anthropic.com>'
 echo
 
 # Creates a repo with the given remote and one commit. Hooks are skipped and the
