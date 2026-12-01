@@ -1,7 +1,7 @@
 #!/bin/bash
 # =========================================================
 # mm_maintain.sh
-# Run maintenance now: Homebrew, DNS flush, macOS updates, optional secrets backup
+# Run maintenance now: Homebrew, macOS updates, optional secrets backup
 #
 # Usage (after installation):
 #   mm maintain
@@ -11,12 +11,11 @@
 # What this script does:
 #   - Runs brew doctor
 #   - Optionally upgrades outdated Homebrew casks
-#   - Flushes the DNS cache
 #   - Detects macOS updates and can open Software Update in System Settings
 #   - Optionally backs up SSH, GPG and the git profile in one vault session
 #   - Optionally clears QuickTime recent documents history
 #
-# Some steps request sudo only when needed.
+# Homebrew may ask for your password when a cask upgrade needs it.
 # =========================================================
 
 set -o pipefail
@@ -34,9 +33,6 @@ trap 'record_script_result "mm_maintain.sh" "$?" "$RUN_LOG"' EXIT
 notify_user "Mac Manager started" "Maintenance run started."
 
 echo "── 🔍 Mac Manager maintenance ──"
-echo
-echo "Privileged steps ask for your macOS password only when needed."
-echo "Passwords are handled by sudo and are never logged."
 
 echo
 echo "── 🍺 Homebrew ───────────────────────────────────"
@@ -126,18 +122,6 @@ else
     else
         log_warn "$OUTDATED_CASK_COUNT Homebrew cask(s) remain outdated (upgrade skipped)"
     fi
-fi
-
-# ── DNS flush ────────────────────────
-
-echo
-echo "── 🌐 DNS ────────────────────────────────────────"
-echo "   macOS may ask for your password to flush DNS."
-
-if sudo /bin/sh -c 'dscacheutil -flushcache && killall -HUP mDNSResponder'; then
-    log_ok "DNS cache flushed"
-else
-    log_error "DNS flush failed"
 fi
 
 # ── macOS updates ────────────────────

@@ -60,9 +60,10 @@ backup vault and an optional Downloads shortcut.
 
 ## Maintenance and diagnostics
 
-`mm maintain` updates Homebrew formulae, offers optional cask upgrades, flushes
-DNS, detects macOS updates, offers `mm backup`, and can clear QuickTime's recent
-document history. macOS updates are opened in System Settings so authentication
+`mm maintain` refreshes Homebrew, reports packages outside the `Brewfile`,
+offers optional cask upgrades, detects macOS updates, offers `mm backup`, and can
+clear QuickTime's recent document history. Formulae are upgraded by the weekly
+`mm auto` run. macOS updates are opened in System Settings so authentication
 never passes through the terminal.
 
 `mm doctor` is read-only. It checks installation drift, Homebrew, Ollama, Git,
