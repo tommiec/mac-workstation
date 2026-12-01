@@ -144,6 +144,8 @@ Directory metadata and Finder's `.DS_Store` are ignored. GPG verification
 covers the source snapshot, `latest` and the extracted archive. A backup killed
 hard (power loss, `kill -9`) can leave a `.gpg-tmp.*` folder or a `.partial.*`
 file in the vault; they stay encrypted there and can be deleted by hand.
+Run one backup at a time: two overlapping runs would write to the same
+`latest` folders.
 
 The vault password is handled by macOS and is never read or logged by the
 scripts. After a successful backup, let iCloud Drive finish syncing before
