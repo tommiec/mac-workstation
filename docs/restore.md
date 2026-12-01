@@ -62,6 +62,24 @@ macOS requests the vault password; the script never receives or logs it.
 Forge credentials are not backed up, so the first push may require
 authentication again.
 
+### If the last GPG backup failed
+
+`gpg-backup/latest` is updated in place, so an interrupted or failed backup can
+leave it with files from two runs. Archives are only kept once verified, so
+restore GPG from the newest archive instead. Mount the vault (double-click it,
+or `diskutil image attach`), then extract inside the vault so the secret key is
+never written unencrypted:
+
+```bash
+V=/Volumes/Secrets   # "Secrets 1" if macOS renamed the volume
+A="$(ls -1 "$V"/gpg-backup/archives/gpg-backup-*.tar.gz | tail -n 1)"
+mkdir -m 700 "$V/gpg-restore" && tar -xzf "$A" -C "$V/gpg-restore"
+gpg --import "$V/gpg-restore/portable/public-keys.asc"
+gpg --import "$V/gpg-restore/portable/secret-keys.asc"
+gpg --import-ownertrust "$V/gpg-restore/portable/ownertrust.txt"
+rm -rf "$V/gpg-restore" && diskutil eject "$V"
+```
+
 ## 5. Optional: commit signing
 
 Enable commit signing only when the restored GPG key should be used for it:
