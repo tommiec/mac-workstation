@@ -65,30 +65,18 @@ authentication again.
 ### If the last GPG backup failed
 
 `gpg-backup/latest` is updated in place, so an interrupted or failed backup can
-leave it with files from two runs. Archives are only kept once verified, so
-restore GPG from the newest archive instead. Mount the vault (double-click it,
-or `diskutil image attach`), then run this as one block. It stops at the first
-error, extracts inside the vault so the secret key is never written
-unencrypted, and removes only the folder it created itself:
+leave it with files from two runs. Run `mm backup` again, or restore GPG from
+the newest verified archive instead:
 
 ```bash
-bash -euo pipefail <<'EOF'
-V=/Volumes/Secrets   # "Secrets 1" if macOS renamed the volume
-test -d "$V/gpg-backup/archives"
-A="$(ls -1 "$V"/gpg-backup/archives/gpg-backup-*.tar.gz | tail -n 1)"
-W="$(mktemp -d "$V/gpg-restore.XXXXXX")"
-trap 'rm -rf "$W"' EXIT
-tar -xzf "$A" -C "$W"
-gpg --import "$W/portable/public-keys.asc" "$W/portable/secret-keys.asc"
-gpg --import-ownertrust "$W/portable/ownertrust.txt"
-echo "Restored GPG from $A"
-EOF
-diskutil eject /Volumes/Secrets
+mm restore --gpg --from-archive
+mm restore --gpg --from-archive --apply
 ```
 
-Archives written before December 2026 could stay under their final name after a
-failed verification. If extraction fails, use the next older archive: replace
-`tail -n 1` with `tail -n 2 | head -n 1`.
+The archive is unpacked inside the vault and removed afterwards; the import is
+the same as from `latest`. Archives from before December 2026 could stay
+behind unverified after a failed backup, so an archive that does not extract is
+skipped with a warning in favour of the next older one.
 
 ## 5. Optional: commit signing
 

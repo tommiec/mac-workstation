@@ -15,6 +15,9 @@
 #   mm restore --gpg --full-gnupg --apply
 #                               # replace ~/.gnupg wholesale instead of
 #                               # importing the portable exports
+#   mm restore --gpg --from-archive --apply
+#                               # restore GPG from the newest archive, e.g.
+#                               # after a failed backup left latest incomplete
 #
 # What this script does:
 #   - Mounts the existing vault (macOS asks for the password; the script
@@ -48,10 +51,13 @@ DO_SSH=0
 DO_GPG=0
 DO_GIT_PROFILE=0
 FULL_GNUPG=0
+FROM_ARCHIVE=0
+GPG_SOURCE_DIR=""
+RESTORE_TMP=""
 
 usage() {
     cat <<'EOF'
-Usage: mm restore [--ssh] [--gpg] [--git-profile] [--full-gnupg] [--apply]
+Usage: mm restore [--ssh] [--gpg] [--git-profile] [--full-gnupg] [--from-archive] [--apply]
 
   (no flags)     Dry run of every section. Writes nothing to ~/.ssh, ~/.gnupg
                  or ~/.config/git.
@@ -60,6 +66,8 @@ Usage: mm restore [--ssh] [--gpg] [--git-profile] [--full-gnupg] [--apply]
   --git-profile  Restore the commit identity and forge routing only.
   --full-gnupg   With --gpg: replace ~/.gnupg with the full backup copy
                  instead of importing the portable exports.
+  --from-archive With --gpg: restore from the newest readable archive instead
+                 of latest, for example after a failed backup.
   --apply        Perform the restore. Without this everything is a dry run.
   -h, --help     Show this help.
 EOF
@@ -71,6 +79,7 @@ while [[ $# -gt 0 ]]; do
         --gpg) DO_GPG=1 ;;
         --git-profile) DO_GIT_PROFILE=1 ;;
         --full-gnupg) FULL_GNUPG=1 ;;
+        --from-archive) FROM_ARCHIVE=1 ;;
         --apply) DRY_RUN=0 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1"; echo; usage; exit 1 ;;
@@ -85,8 +94,8 @@ if [[ "$DO_SSH" -eq 0 && "$DO_GPG" -eq 0 && "$DO_GIT_PROFILE" -eq 0 ]]; then
     DO_GIT_PROFILE=1
 fi
 
-if [[ "$FULL_GNUPG" -eq 1 && "$DO_GPG" -eq 0 ]]; then
-    echo "❌ --full-gnupg only applies together with --gpg"
+if [[ ("$FULL_GNUPG" -eq 1 || "$FROM_ARCHIVE" -eq 1) && "$DO_GPG" -eq 0 ]]; then
+    echo "❌ --full-gnupg and --from-archive only apply together with --gpg"
     exit 1
 fi
 
@@ -125,7 +134,17 @@ if [[ "$DO_GPG" -eq 1 ]] && ! command -v gpg >/dev/null 2>&1; then
     exit 1
 fi
 
-trap 'finish_vault_run "mm_restore.sh" "$?"' EXIT
+# EXIT also runs on Ctrl-C and kill. An extracted archive lives in the vault.
+# Invoked only from the trap below.
+# shellcheck disable=SC2329
+finish_restore() {
+    local status="$1"
+    if [[ -n "$RESTORE_TMP" ]] && ! rm -rf "$RESTORE_TMP"; then
+        status=1
+    fi
+    finish_vault_run "mm_restore.sh" "$status"
+}
+trap 'finish_restore "$?"' EXIT
 
 if ! vault_mount; then
     echo "❌ Could not mount the vault"
@@ -216,12 +235,39 @@ harden_ssh_permissions() {
 }
 
 # ── GPG ─────────────────────────────────────────────────
+# Sets GPG_SOURCE_DIR: latest, or with --from-archive the newest archive that
+# extracts, unpacked inside the vault. An unreadable archive is skipped with a
+# warning, so the same import logic serves both sources.
+select_gpg_source() {
+    local archive dir
+
+    GPG_SOURCE_DIR="$VAULT_MOUNT_POINT/gpg-backup/latest"
+    [[ "$FROM_ARCHIVE" -eq 1 ]] || return 0
+
+    RESTORE_TMP="$(mktemp -d "$VAULT_MOUNT_POINT/.gpg-restore.XXXXXX")" || return 1
+    while IFS= read -r archive; do
+        dir="$(mktemp -d "$RESTORE_TMP/archive.XXXXXX")" || return 1
+        if tar -xzf "$archive" -C "$dir" 2>/dev/null; then
+            log_info "Restoring from archive $(basename "$archive")"
+            GPG_SOURCE_DIR="$dir"
+            return 0
+        fi
+        log_warn "Skipping unreadable archive $(basename "$archive")"
+    done < <(find "$VAULT_MOUNT_POINT/gpg-backup/archives" -maxdepth 1 \
+        -name 'gpg-backup-*.tar.gz' 2>/dev/null | sort -r)
+    log_warn "No readable GPG archive in the vault"
+    return 1
+}
+
 restore_gpg() {
-    local portable="$VAULT_MOUNT_POINT/gpg-backup/latest/portable"
-    local manifest="$VAULT_MOUNT_POINT/gpg-backup/latest/manifest.txt"
+    local portable manifest
 
     echo
     echo "── 🔏 GPG ────────────────────────────────────────"
+
+    select_gpg_source || return 1
+    portable="$GPG_SOURCE_DIR/portable"
+    manifest="$GPG_SOURCE_DIR/manifest.txt"
 
     if [[ "$FULL_GNUPG" -eq 1 ]]; then
         restore_gpg_full
@@ -309,7 +355,7 @@ import_gpg_file() {
 }
 
 restore_gpg_full() {
-    local full="$VAULT_MOUNT_POINT/gpg-backup/latest/full-gnupg/.gnupg"
+    local full="$GPG_SOURCE_DIR/full-gnupg/.gnupg"
     local rsync_flags=(-rltpgo)
 
     if [[ ! -d "$full" ]]; then
