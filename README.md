@@ -141,7 +141,9 @@ Recovery material lives in one encrypted sparsebundle:
 Every backup is verified after writing. Files are compared by checksum and
 relative path; missing, changed or unexpected payload files fail the run.
 Directory metadata and Finder's `.DS_Store` are ignored. GPG verification
-covers the source snapshot, `latest` and the extracted archive.
+covers the source snapshot, `latest` and the extracted archive. A backup killed
+hard (power loss, `kill -9`) can leave a `.gpg-tmp.*` folder or a `.partial.*`
+file in the vault; they stay encrypted there and can be deleted by hand.
 
 The vault password is handled by macOS and is never read or logged by the
 scripts. After a successful backup, let iCloud Drive finish syncing before
