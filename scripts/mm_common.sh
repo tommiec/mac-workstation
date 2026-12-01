@@ -268,7 +268,7 @@ git_profile_forges() {
 
 install_managed_git_identity() {
     local forge name email url identity_file
-    local default_name default_email
+    local default_name default_email managed_rules key value
 
     # A fresh Mac has no profile yet: 'mm restore' needs rsync, gpg and the mm
     # command, so the installer necessarily runs before any profile can exist.
@@ -283,6 +283,16 @@ install_managed_git_identity() {
     fi
 
     chmod 600 "$GIT_PROFILE_CONF" 2>/dev/null || true
+
+    # Start clean, so a forge or URL dropped from the profile stops routing:
+    # remove the identity files and includeIf rules written earlier. includeIf
+    # entries that point elsewhere are not ours and stay.
+    rm -f "${LOCAL_GIT_IDENTITY_PREFIX}"-* || return 1
+    managed_rules="$(git config --global --get-regexp '^includeif\..*\.path$' 2>/dev/null)"
+    while read -r key value; do
+        [[ "$value" == *"/.config/git/identity-"* ]] || continue
+        git config --global --unset-all "$key" || return 1
+    done <<< "$managed_rules"
 
     default_name="$(git_profile_get user.name)"
     default_email="$(git_profile_get user.email)"

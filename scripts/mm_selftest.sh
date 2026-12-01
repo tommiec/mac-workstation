@@ -323,6 +323,24 @@ expect_identity_routing() {
         && [[ "$(git -C "$second" config user.email)" == "second@example.com" ]]
 }
 expect_logic 0 "each forge resolves its own identity" expect_identity_routing
+
+# A forge dropped from the profile must stop routing after regeneration, or git
+# keeps committing with its old address. Restores the two-forge setup after.
+expect_dropped_forge_unrouted() (
+    local full="$GIT_PROFILE_CONF" repo email stale_file
+    repo="$(new_repo "dropped-second" "https://second.example.com/example/x.git")"
+    GIT_PROFILE_CONF="$WORK_DIR/one-forge.conf"
+    git config --file "$GIT_PROFILE_CONF" user.name "Self Test"
+    git config --file "$GIT_PROFILE_CONF" user.email "first@example.com"
+    git config --file "$GIT_PROFILE_CONF" forge.first.url "https://first.example.com/**"
+    install_managed_git_identity >/dev/null
+    email="$(git -C "$repo" config user.email)"
+    stale_file="$([[ -e "$LOCAL_GIT_IDENTITY_PREFIX-second" ]] && echo yes)"
+    GIT_PROFILE_CONF="$full"
+    install_managed_git_identity >/dev/null
+    [[ -z "$email" && -z "$stale_file" ]]
+)
+expect_logic 0 "a dropped forge no longer routes" expect_dropped_forge_unrouted
 echo
 
 # ── Forge-independent tests ─────────────────────────────
