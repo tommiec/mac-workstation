@@ -33,21 +33,28 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mm-selftest.XXXXXX")" || exit 1
 cleanup_work() { rm -rf "$WORK_DIR"; }
 trap 'cleanup_work' EXIT
 
-# Isolate Git configuration; no installed profile, credentials or hooks needed.
-export XDG_CONFIG_HOME="$WORK_DIR/config"
-export GIT_CONFIG_GLOBAL="$WORK_DIR/gitconfig"
+# Isolate HOME and Git configuration: nothing installed is read and nothing
+# outside the sandbox is written. The two forges get different addresses and
+# their identity files come from the real installer code, so the routing test
+# proves that each remote resolves its own identity.
+export HOME="$WORK_DIR/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
 export GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$XDG_CONFIG_HOME/git"
-GIT_PROFILE_CONF="$XDG_CONFIG_HOME/git/profile"
+GIT_PROFILE_CONF="$XDG_CONFIG_HOME/git/git-profile.conf"
 LOCAL_GIT_IDENTITY_PREFIX="$XDG_CONFIG_HOME/git/identity"
-git config --file "$GIT_PROFILE_CONF" user.name "Self Test"
-git config --file "$GIT_PROFILE_CONF" user.email "test@example.com"
-for forge in first second; do
-    git config --file "$GIT_PROFILE_CONF" "forge.$forge.url" "https://$forge.example.com/**"
-    git config --file "$LOCAL_GIT_IDENTITY_PREFIX-$forge" user.name "Self Test"
-    git config --file "$LOCAL_GIT_IDENTITY_PREFIX-$forge" user.email "test@example.com"
-    git config --global "includeIf.hasconfig:remote.*.url:https://$forge.example.com/**.path" "$LOCAL_GIT_IDENTITY_PREFIX-$forge"
-done
+cat > "$GIT_PROFILE_CONF" <<'EOF'
+[user]
+    name = Self Test
+    email = first@example.com
+[forge "first"]
+    url = https://first.example.com/**
+[forge "second"]
+    url = https://second.example.com/**
+    email = second@example.com
+EOF
+install_managed_git_identity >/dev/null || exit 1
 git config --global commit.gpgsign false
 git config --global core.hooksPath /dev/null
 
@@ -60,20 +67,6 @@ echo "Sandbox: $WORK_DIR"
 echo
 
 # ── Helpers ─────────────────────────────────────────────
-
-# Turns a forge url pattern from the profile into a usable clone URL.
-concrete_url() {
-    local pattern="$1"
-    printf '%s\n' "${pattern%\*\*}example/selftest.git"
-}
-
-first_url_for_forge() {
-    git config --file "$GIT_PROFILE_CONF" --get-all "forge.$1.url" 2>/dev/null | head -n 1
-}
-
-identity_for_forge() {
-    git config --file "${LOCAL_GIT_IDENTITY_PREFIX}-$1" --get "user.$2" 2>/dev/null
-}
 
 expect_logic() {
     local want="$1" desc="$2" got=1
@@ -269,88 +262,83 @@ expect() {
     fi
 }
 
-# ── Per-forge tests ─────────────────────────────────────
+# ── Git hooks ───────────────────────────────────────────
+# The hooks are forge-independent, so one forge is enough; the routing test
+# below covers the difference between forges.
 
-while IFS= read -r forge; do
-    [[ -n "$forge" ]] || continue
+url="https://first.example.com/example/selftest.git"
+exp_name="Self Test"
+exp_email="first@example.com"
 
-    url_pattern="$(first_url_for_forge "$forge")"
-    if [[ -z "$url_pattern" ]]; then
-        printf '⚠️  %s\n' "forge '$forge' has no url in the profile; skipped"
-        continue
-    fi
-    url="$(concrete_url "$url_pattern")"
-    exp_name="$(identity_for_forge "$forge" name)"
-    exp_email="$(identity_for_forge "$forge" email)"
+echo "── git hooks ──"
 
-    if [[ -z "$exp_email" ]]; then
-        printf '❌ %s\n' "no identity file for forge '$forge'; run 'mm install'"
-        FAIL_COUNT=$((FAIL_COUNT + 1))
-        continue
-    fi
+repo="$(new_repo "clean" "$url" "$exp_name" "$exp_email")"
+expect 0 "clean repo commits" "$repo"
 
-    echo "── forge: $forge ──"
+repo="$(new_repo "local" "$url" "$exp_name" "$exp_email")"
+git -C "$repo" config user.email "override@example.com"
+expect 1 "per-repo identity override" "$repo"
 
-    repo="$(new_repo "$forge-clean" "$url" "$exp_name" "$exp_email")"
-    expect 0 "$forge: clean repo commits" "$repo"
+repo="$(new_repo "worktree" "$url" "$exp_name" "$exp_email")"
+git -C "$repo" config extensions.worktreeConfig true
+git -C "$repo" config --worktree user.email "override@example.com"
+expect 1 "per-worktree identity override" "$repo"
 
-    repo="$(new_repo "$forge-local" "$url" "$exp_name" "$exp_email")"
-    git -C "$repo" config user.email "override@example.com"
-    expect 1 "$forge: per-repo identity override" "$repo"
+# pre-push: a commit you made but attributed to somebody else.
+repo="$(new_repo "badauthor" "$url" "$exp_name" "$exp_email")"
+base="$(git -C "$repo" rev-parse HEAD)"
+GIT_COMMITTER_NAME="$exp_name" GIT_COMMITTER_EMAIL="$exp_email" \
+    git -C "$repo" commit -q --no-verify --allow-empty \
+        --author="Someone Else <someone@example.com>" -m "selftest bad author"
+head="$(git -C "$repo" rev-parse HEAD)"
+expect 1 "outgoing commit, wrong author" "$repo" \
+    "refs/heads/main $head refs/heads/main $base"
 
-    repo="$(new_repo "$forge-worktree" "$url" "$exp_name" "$exp_email")"
-    git -C "$repo" config extensions.worktreeConfig true
-    git -C "$repo" config --worktree user.email "override@example.com"
-    expect 1 "$forge: per-worktree identity override" "$repo"
+# pre-push: somebody else's commit that you merged must still push.
+repo="$(new_repo "bot" "$url" "$exp_name" "$exp_email")"
+base="$(git -C "$repo" rev-parse HEAD)"
+GIT_AUTHOR_NAME="some[bot]" GIT_AUTHOR_EMAIL="some[bot]@users.noreply.example.com" \
+GIT_COMMITTER_NAME="some[bot]" GIT_COMMITTER_EMAIL="some[bot]@users.noreply.example.com" \
+    git -C "$repo" commit -q --no-verify --allow-empty -m "selftest bot commit"
+head="$(git -C "$repo" rev-parse HEAD)"
+expect 0 "merged foreign commit still pushes" "$repo" \
+    "refs/heads/main $head refs/heads/main $base"
 
-    # pre-push: a commit you made but attributed to somebody else.
-    repo="$(new_repo "$forge-badauthor" "$url" "$exp_name" "$exp_email")"
-    base="$(git -C "$repo" rev-parse HEAD)"
-    GIT_COMMITTER_NAME="$exp_name" GIT_COMMITTER_EMAIL="$exp_email" \
-        git -C "$repo" commit -q --no-verify --allow-empty \
-            --author="Someone Else <someone@example.com>" -m "selftest bad author"
-    head="$(git -C "$repo" rev-parse HEAD)"
-    expect 1 "$forge: outgoing commit, wrong author" "$repo" \
-        "refs/heads/main $head refs/heads/main $base"
+# pre-push: git's hostname fallback address, the signature of a machine that
+# lost its identity configuration.
+repo="$(new_repo "fallback" "$url" "$exp_name" "$exp_email")"
+base="$(git -C "$repo" rev-parse HEAD)"
+GIT_AUTHOR_NAME="someone" GIT_AUTHOR_EMAIL="someone@somehost.(none)" \
+GIT_COMMITTER_NAME="someone" GIT_COMMITTER_EMAIL="someone@somehost.(none)" \
+    git -C "$repo" commit -q --no-verify --allow-empty -m "selftest fallback"
+head="$(git -C "$repo" rev-parse HEAD)"
+expect 1 "hostname fallback address" "$repo" \
+    "refs/heads/main $head refs/heads/main $base"
 
-    # pre-push: somebody else's commit that you merged must still push.
-    repo="$(new_repo "$forge-bot" "$url" "$exp_name" "$exp_email")"
-    base="$(git -C "$repo" rev-parse HEAD)"
-    GIT_AUTHOR_NAME="some[bot]" GIT_AUTHOR_EMAIL="some[bot]@users.noreply.example.com" \
-    GIT_COMMITTER_NAME="some[bot]" GIT_COMMITTER_EMAIL="some[bot]@users.noreply.example.com" \
-        git -C "$repo" commit -q --no-verify --allow-empty -m "selftest bot commit"
-    head="$(git -C "$repo" rev-parse HEAD)"
-    expect 0 "$forge: merged foreign commit still pushes" "$repo" \
-        "refs/heads/main $head refs/heads/main $base"
+# pre-push: a brand new branch has no remote sha to diff against.
+repo="$(new_repo "newbranch" "$url" "$exp_name" "$exp_email")"
+GIT_COMMITTER_NAME="$exp_name" GIT_COMMITTER_EMAIL="$exp_email" \
+    git -C "$repo" commit -q --no-verify --allow-empty \
+        --author="Someone Else <someone@example.com>" -m "selftest new branch"
+head="$(git -C "$repo" rev-parse HEAD)"
+expect 1 "new branch, wrong author" "$repo" \
+    "refs/heads/topic $head refs/heads/topic $ZERO_SHA"
 
-    # pre-push: git's hostname fallback address, the signature of a machine that
-    # lost its identity configuration.
-    repo="$(new_repo "$forge-fallback" "$url" "$exp_name" "$exp_email")"
-    base="$(git -C "$repo" rev-parse HEAD)"
-    GIT_AUTHOR_NAME="someone" GIT_AUTHOR_EMAIL="someone@somehost.(none)" \
-    GIT_COMMITTER_NAME="someone" GIT_COMMITTER_EMAIL="someone@somehost.(none)" \
-        git -C "$repo" commit -q --no-verify --allow-empty -m "selftest fallback"
-    head="$(git -C "$repo" rev-parse HEAD)"
-    expect 1 "$forge: hostname fallback address" "$repo" \
-        "refs/heads/main $head refs/heads/main $base"
+# pre-push: deleting a branch pushes no commits at all.
+repo="$(new_repo "delete" "$url" "$exp_name" "$exp_email")"
+base="$(git -C "$repo" rev-parse HEAD)"
+expect 0 "branch deletion" "$repo" \
+    "(delete) $ZERO_SHA refs/heads/gone $base"
 
-    # pre-push: a brand new branch has no remote sha to diff against.
-    repo="$(new_repo "$forge-newbranch" "$url" "$exp_name" "$exp_email")"
-    GIT_COMMITTER_NAME="$exp_name" GIT_COMMITTER_EMAIL="$exp_email" \
-        git -C "$repo" commit -q --no-verify --allow-empty \
-            --author="Someone Else <someone@example.com>" -m "selftest new branch"
-    head="$(git -C "$repo" rev-parse HEAD)"
-    expect 1 "$forge: new branch, wrong author" "$repo" \
-        "refs/heads/topic $head refs/heads/topic $ZERO_SHA"
-
-    # pre-push: deleting a branch pushes no commits at all.
-    repo="$(new_repo "$forge-delete" "$url" "$exp_name" "$exp_email")"
-    base="$(git -C "$repo" rev-parse HEAD)"
-    expect 0 "$forge: branch deletion" "$repo" \
-        "(delete) $ZERO_SHA refs/heads/gone $base"
-
-    echo
-done < <(git_profile_forges)
+expect_identity_routing() {
+    local first second
+    first="$(new_repo "route-first" "https://first.example.com/example/x.git")"
+    second="$(new_repo "route-second" "https://second.example.com/example/x.git")"
+    [[ "$(git -C "$first" config user.email)" == "first@example.com" ]] \
+        && [[ "$(git -C "$second" config user.email)" == "second@example.com" ]]
+}
+expect_logic 0 "each forge resolves its own identity" expect_identity_routing
+echo
 
 # ── Forge-independent tests ─────────────────────────────
 
@@ -371,8 +359,7 @@ echo "   Failed: $FAIL_COUNT"
 echo
 
 if [[ "$FAIL_COUNT" -gt 0 ]]; then
-    echo "   ❌ The identity guard does not refuse everything it should."
-    echo "      Re-run 'mm install', then this test again."
+    echo "   ❌ One or more safeguards failed; see above."
     echo
     exit 1
 fi
