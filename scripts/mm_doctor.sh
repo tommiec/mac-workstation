@@ -11,29 +11,63 @@ SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPTS_DIR/mm_common.sh"
 trap 'record_script_result "mm_doctor.sh" "$?"' EXIT
 
+VERBOSE=0
+case "${1:-}" in
+    "") ;;
+    -v|--verbose) VERBOSE=1 ;;
+    *) echo "Usage: mm doctor [-v|--verbose]"; exit 2 ;;
+esac
+
 OK_COUNT=0
 WARN_COUNT=0
 FAIL_COUNT=0
+SECTION=""
+SECTION_SHOWN=0
+
+# By default only deviations are printed, so a section header appears only once
+# something in it needs attention. --verbose prints every check.
+section() {
+    SECTION="$1"
+    SECTION_SHOWN=0
+    if [[ "$VERBOSE" -eq 1 ]]; then
+        show_section
+    fi
+}
+
+show_section() {
+    if [[ "$SECTION_SHOWN" -eq 0 ]]; then
+        echo
+        echo "$SECTION"
+        SECTION_SHOWN=1
+    fi
+}
 
 check_ok() {
-    echo "✅ $1"
     OK_COUNT=$((OK_COUNT + 1))
+    if [[ "$VERBOSE" -eq 1 ]]; then
+        echo "✅ $1"
+    fi
 }
 
 check_warn() {
+    show_section
     echo "⚠️  $1"
     WARN_COUNT=$((WARN_COUNT + 1))
 }
 
 check_fail() {
+    show_section
     echo "❌ $1"
     FAIL_COUNT=$((FAIL_COUNT + 1))
 }
 
-echo "── 🩺 mm doctor ──"
-echo
+count_lines() {
+    awk 'NF { count++ } END { print count + 0 }' <<< "${1:-}"
+}
 
-# ── PATH ────────────────────────────────────────────────
+echo "── 🩺 mm doctor ──"
+
+section "── 🧰 Installation ───────────────────────────────"
 
 if echo "$PATH" | tr ':' '\n' | grep -Fxq "$BIN_DIR"; then
     check_ok "PATH contains ~/.local/bin"
@@ -54,28 +88,21 @@ else
     check_fail "mm not found in PATH"
 fi
 
-# ── Repo / scripts ──────────────────────────────────────
-
-if [[ -d "$REPO_ROOT/scripts" ]]; then
-    check_ok "Repo scripts folder exists: $REPO_ROOT/scripts"
-else
-    check_fail "Repo scripts folder missing: $REPO_ROOT/scripts"
-fi
-
-for f in mm_common.sh mm_auto.sh mm_maintain.sh mm_install.sh mm_doctor.sh mm_triage.sh \
-    mm_backup.sh mm_backup_ssh.sh mm_backup_gpg.sh mm_backup_git.sh mm_restore.sh mm_selftest.sh; do
-    FILE_PATH="$REPO_ROOT/scripts/$f"
-    if [[ -f "$FILE_PATH" ]]; then
-        check_ok "$f present"
-        if [[ -x "$FILE_PATH" ]]; then
-            check_ok "$f is executable"
-        else
-            check_warn "$f is not executable"
-        fi
-    else
-        check_fail "$f missing"
+MANAGED_SCRIPTS=(mm_common.sh mm_auto.sh mm_maintain.sh mm_install.sh mm_doctor.sh mm_triage.sh \
+    mm_backup.sh mm_backup_ssh.sh mm_backup_gpg.sh mm_backup_git.sh mm_restore.sh mm_selftest.sh)
+SCRIPT_PROBLEMS=""
+for f in "${MANAGED_SCRIPTS[@]}"; do
+    if [[ ! -f "$SCRIPTS_DIR/$f" ]]; then
+        SCRIPT_PROBLEMS="$SCRIPT_PROBLEMS $f (missing)"
+    elif [[ ! -x "$SCRIPTS_DIR/$f" ]]; then
+        SCRIPT_PROBLEMS="$SCRIPT_PROBLEMS $f (not executable)"
     fi
 done
+if [[ -z "$SCRIPT_PROBLEMS" ]]; then
+    check_ok "All ${#MANAGED_SCRIPTS[@]} scripts present and executable"
+else
+    check_fail "Script problems:$SCRIPT_PROBLEMS — run 'git -C $REPO_ROOT status'"
+fi
 
 if [[ -f "$MM_PATH" ]]; then
     check_ok "Wrapper present: $MM_PATH"
@@ -96,10 +123,7 @@ else
     check_warn "iCloud Downloads shortcut missing or unexpected: $ICLOUD_DOWNLOADS_LINK"
 fi
 
-# ── Git hygiene ─────────────────────────────────────────
-
-echo
-echo "── 🧹 Git hygiene ───────────────────────────────"
+section "── 🧹 Git ────────────────────────────────────────"
 
 GLOBAL_EXCLUDES="$(git config --global core.excludesFile 2>/dev/null || true)"
 if [[ "$GLOBAL_EXCLUDES" == "$HOME/.config/git/ignore" && -f "$GLOBAL_EXCLUDES" ]]; then
@@ -240,7 +264,7 @@ else
     check_fail "Canonical repository is not a git checkout: $REPO_ROOT"
 fi
 
-# ── LaunchAgent ─────────────────────────────────────────
+section "── 🕰  Automation ─────────────────────────────────"
 
 if [[ -f "$LAUNCH_AGENT_PATH" ]]; then
     check_ok "LaunchAgent plist present"
@@ -264,7 +288,7 @@ if [[ -f "$LAUNCH_AGENT_PATH" ]]; then
     fi
 fi
 
-# ── Homebrew ────────────────────────────────────────────
+section "── 🍺 Homebrew ───────────────────────────────────"
 
 if command -v brew >/dev/null 2>&1; then
     BREW_PATH="$(command -v brew)"
@@ -276,11 +300,22 @@ if command -v brew >/dev/null 2>&1; then
         check_fail "Homebrew command fails"
     fi
 
-    OUTDATED_COUNT="$(brew outdated | wc -l | tr -d ' ')"
-    if [[ "${OUTDATED_COUNT:-0}" -eq 0 ]]; then
-        check_ok "No outdated Homebrew packages"
+    # A failing 'brew outdated' prints nothing; never read that as up to date.
+    if OUTDATED_FORMULAE="$(brew outdated --formula --quiet 2>/dev/null)" \
+        && OUTDATED_CASKS="$(brew outdated --cask --quiet 2>/dev/null)"; then
+        OUTDATED_FORMULA_COUNT="$(count_lines "$OUTDATED_FORMULAE")"
+        OUTDATED_CASK_COUNT="$(count_lines "$OUTDATED_CASKS")"
+        if [[ "$OUTDATED_FORMULA_COUNT" -eq 0 && "$OUTDATED_CASK_COUNT" -eq 0 ]]; then
+            check_ok "No outdated Homebrew packages"
+        fi
+        if [[ "$OUTDATED_FORMULA_COUNT" -gt 0 ]]; then
+            check_warn "$OUTDATED_FORMULA_COUNT outdated formula(e) — upgraded by the weekly 'mm auto', or now with 'brew upgrade --formula'"
+        fi
+        if [[ "$OUTDATED_CASK_COUNT" -gt 0 ]]; then
+            check_warn "$OUTDATED_CASK_COUNT outdated cask(s) — run 'mm maintain'"
+        fi
     else
-        check_warn "$OUTDATED_COUNT outdated Homebrew package(s) — run 'mm maintain'"
+        check_fail "Could not check for outdated Homebrew packages"
     fi
 
     if [[ -f "$BREWFILE" ]]; then
@@ -308,8 +343,7 @@ fi
 
 # ── Ollama ──────────────────────────────────────────────
 
-echo
-echo "── 🦙 Ollama ─────────────────────────────────────"
+section "── 🦙 Ollama ─────────────────────────────────────"
 
 if command -v ollama >/dev/null 2>&1; then
     check_ok "Ollama CLI found: $(command -v ollama)"
@@ -364,19 +398,13 @@ if command -v ollama >/dev/null 2>&1; then
             check_warn "Ollama server $OLLAMA_SERVER_VERSION differs from CLI $OLLAMA_CLI_VERSION — restart required"
         fi
 
-        OLLAMA_MISSING_MODELS=0
         for model in "${OLLAMA_MODELS[@]}"; do
             if ollama show "$model" >/dev/null 2>&1; then
                 check_ok "Ollama model present: $model"
             else
                 check_warn "Ollama model missing: $model — run 'mm install'"
-                OLLAMA_MISSING_MODELS=$((OLLAMA_MISSING_MODELS + 1))
             fi
         done
-
-        if [[ "$OLLAMA_MISSING_MODELS" -eq 0 ]]; then
-            check_ok "All managed Ollama models installed"
-        fi
     else
         check_fail "Ollama API not responding at $OLLAMA_LOCAL_API"
     fi
@@ -387,8 +415,7 @@ fi
 # API keys should come from a password manager, Keychain helper, or another
 # command substitution instead of being written directly in shell files.
 
-echo
-echo "── 🔑 Secrets & SSH ──────────────────────────────"
+section "── 🔑 Secrets & SSH ──────────────────────────────"
 
 DOTFILES_TO_SCAN=(
     "$HOME/.zshrc"
@@ -438,166 +465,75 @@ for exported_key in \
     fi
 done
 
-# SSH private keys — existence and hygiene
+# SSH private keys: report hygiene problems; --verbose lists every key.
 if [[ -d "$HOME/.ssh" ]]; then
-    check_ok "$HOME/.ssh folder exists"
-
     SSH_DIR_PERMS="$(stat -f "%A" "$HOME/.ssh" 2>/dev/null || true)"
     if [[ -n "$SSH_DIR_PERMS" && "$SSH_DIR_PERMS" != "700" ]]; then
-        check_warn "$HOME/.ssh has permissions $SSH_DIR_PERMS; recommended: chmod 700 \"$HOME/.ssh\""
+        check_warn "$HOME/.ssh has permissions $SSH_DIR_PERMS; run: chmod 700 \"$HOME/.ssh\""
+    else
+        check_ok "$HOME/.ssh permissions are 700"
     fi
-
-    SSH_KEY_COUNT=0
-    SSH_WARN=0
 
     while IFS= read -r keyfile; do
-        header="$(head -1 "$keyfile" 2>/dev/null || true)"
-        echo "$header" | grep -qE '^-----BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY-----' || continue
-
+        head -1 "$keyfile" 2>/dev/null \
+            | grep -qE '^-----BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY-----' || continue
         KEYGEN_OUT="$(ssh-keygen -l -f "$keyfile" 2>/dev/null || true)"
-        [[ -z "$KEYGEN_OUT" ]] && continue
+        [[ -n "$KEYGEN_OUT" ]] || continue
 
-        if [[ "$SSH_KEY_COUNT" -eq 0 ]]; then
-            echo
-            echo "   🗝  SSH private keys:"
-            echo
-        fi
-
-        SSH_KEY_COUNT=$((SSH_KEY_COUNT + 1))
-        keyname="$(basename "$keyfile")"
+        KEY_NAME="$(basename "$keyfile")"
         BITS="$(awk '{print $1}' <<< "$KEYGEN_OUT")"
-        FINGERPRINT="$(awk '{print $2}' <<< "$KEYGEN_OUT")"
-        KEY_TYPE="$(grep -oE '\([A-Z0-9-]+\)$' <<< "$KEYGEN_OUT" | tr -d '()' | tr '[:upper:]' '[:lower:]')"
-        MODIFIED="$(stat -f "%Sm" -t "%Y-%m-%d" "$keyfile" 2>/dev/null || echo "?")"
+        KEY_TYPE="$(grep -oE '\([A-Z0-9-]+\)$' <<< "$KEYGEN_OUT" | tr -d '()')"
         PERMS="$(stat -f "%A" "$keyfile" 2>/dev/null || true)"
 
-        FLAGS=""
-        if [[ "${PERMS: -2}" != "00" ]]; then
-            FLAGS="⚠ perms $PERMS (group/other access)"
-            SSH_WARN=$((SSH_WARN + 1))
-        fi
-        KEY_TYPE_UPPER="$(echo "$KEY_TYPE" | tr '[:lower:]' '[:upper:]')"
-        if [[ "$KEY_TYPE_UPPER" == "DSA" ]]; then
-            [[ -n "$FLAGS" ]] && FLAGS="$FLAGS  "
-            FLAGS="${FLAGS}⚠ DSA (insecure)"
-            SSH_WARN=$((SSH_WARN + 1))
-        elif [[ "$KEY_TYPE_UPPER" == "RSA" && -n "$BITS" && "$BITS" -lt 3072 ]]; then
-            [[ -n "$FLAGS" ]] && FLAGS="$FLAGS  "
-            FLAGS="${FLAGS}⚠ RSA < 3072b"
-            SSH_WARN=$((SSH_WARN + 1))
-        fi
+        ISSUES=""
+        [[ "${PERMS: -2}" != "00" ]] && ISSUES="$ISSUES, permissions $PERMS (chmod 600)"
+        [[ "$KEY_TYPE" == "DSA" ]] && ISSUES="$ISSUES, DSA is insecure"
+        [[ "$KEY_TYPE" == "RSA" && "$BITS" -lt 3072 ]] && ISSUES="$ISSUES, RSA below 3072 bits"
 
-        printf "   %-24s %-7s %4sb  %-47s  modified: %s  perms: %s%s\n" \
-            "$keyname" "$KEY_TYPE" "$BITS" "$FINGERPRINT" "$MODIFIED" "$PERMS" \
-            "${FLAGS:+  $FLAGS}"
-
+        if [[ -n "$ISSUES" ]]; then
+            check_warn "SSH key $KEY_NAME: ${ISSUES#, }"
+        else
+            check_ok "SSH key $KEY_NAME ($KEY_TYPE $BITS bits, $(awk '{print $2}' <<< "$KEYGEN_OUT"))"
+        fi
     done < <(find "$HOME/.ssh" -maxdepth 1 -type f \
-        ! -name "*.pub" ! -name "known_hosts" ! -name "known_hosts.old" \
-        ! -name "config" ! -name "authorized_keys" 2>/dev/null | sort)
-
-    echo
-    if [[ "$SSH_KEY_COUNT" -eq 0 ]]; then
-        echo "   🗝  SSH private keys:"
-        echo "      none found"
-        check_ok "No SSH private keys found in ~/.ssh"
-    elif [[ "$SSH_WARN" -eq 0 ]]; then
-        check_ok "$SSH_KEY_COUNT SSH private key(s) — no hygiene issues"
-    else
-        check_warn "$SSH_KEY_COUNT SSH private key(s) — $SSH_WARN attention point(s) (see above)"
-    fi
-
-    echo
-    echo "   🧭 SSH known hosts:"
-    echo
-
-    KNOWN_HOSTS_FILE="$HOME/.ssh/known_hosts"
-    if [[ -f "$KNOWN_HOSTS_FILE" ]]; then
-        KH_MODIFIED="$(stat -f "%Sm" -t "%Y-%m-%d" "$KNOWN_HOSTS_FILE" 2>/dev/null || echo "?")"
-        KH_PERMS="$(stat -f "%A" "$KNOWN_HOSTS_FILE" 2>/dev/null || echo "?")"
-        KH_HOSTS="$(awk 'NF && $1 !~ /^#/ && $1 !~ /^\|1\|/ && !seen[$1]++ { count++ } END { print count + 0 }' "$KNOWN_HOSTS_FILE" 2>/dev/null)"
-        KH_HASHED="$(awk 'NF && $1 ~ /^\|1\|/ && !seen[$0]++ { count++ } END { print count + 0 }' "$KNOWN_HOSTS_FILE" 2>/dev/null)"
-
-        printf "   known_hosts              visible: %s  hashed: %s  modified: %s  perms: %s\n" \
-            "$KH_HOSTS" "$KH_HASHED" "$KH_MODIFIED" "$KH_PERMS"
-
-        KH_SAMPLE="$(awk 'NF && $1 !~ /^#/ && $1 !~ /^\|1\|/ && !seen[$1]++ { print $1; shown++ } shown == 6 { exit }' \
-            "$KNOWN_HOSTS_FILE" 2>/dev/null)"
-        if [[ -n "$KH_SAMPLE" ]]; then
-            echo "      sample:"
-            while IFS= read -r host; do
-                echo "        - $host"
-            done <<< "$KH_SAMPLE"
-        elif [[ "$KH_HASHED" -gt 0 ]]; then
-            echo "      sample: hosts are hashed"
-        fi
-    else
-        check_warn "No ~/.ssh/known_hosts found"
-    fi
+        ! -name "*.pub" ! -name "known_hosts*" ! -name "config" ! -name "authorized_keys" \
+        2>/dev/null | sort)
 else
-    check_warn "$HOME/.ssh folder not found"
+    check_warn "$HOME/.ssh folder not found — restore it with 'mm restore --ssh'"
 fi
 
-# ── Logs ────────────────────────────────────────────────
+section "── 🧾 Runs ───────────────────────────────────────"
 
-if [[ -d "$LOG_DIR" ]]; then
-    check_ok "Log folder exists: $LOG_DIR"
-else
-    check_warn "Log folder missing: $LOG_DIR"
-fi
-
-TEST_LOG="$LOG_DIR/.doctor-write-test"
 mkdir -p "$LOG_DIR" 2>/dev/null || true
-if touch "$TEST_LOG" 2>/dev/null; then
-    rm -f "$TEST_LOG"
-    check_ok "Log folder is writable"
+if touch "$LOG_DIR/.doctor-write-test" 2>/dev/null; then
+    rm -f "$LOG_DIR/.doctor-write-test"
+    check_ok "Log folder is writable: $LOG_DIR"
 else
-    check_fail "Log folder is not writable"
+    check_fail "Log folder is not writable: $LOG_DIR"
 fi
 
-# ── Network ─────────────────────────────────────────────
-
-if ping -c 1 -W 1000 1.1.1.1 >/dev/null 2>&1; then
-    check_ok "Network connection looks OK"
-else
-    check_warn "Network test to 1.1.1.1 failed"
-fi
-
-# ── Last runs ───────────────────────────────────────────
-
-echo
-echo "── 🧾 Last script runs ───────────────────────────"
-for script in mm_auto.sh mm_maintain.sh mm_install.sh mm_doctor.sh mm_triage.sh \
-    mm_backup.sh mm_backup_ssh.sh mm_backup_gpg.sh mm_backup_git.sh mm_restore.sh mm_selftest.sh; do
-    STATUS_FILE="$SCRIPT_STATUS_DIR/$script.status"
-
-    if [[ ! -f "$STATUS_FILE" ]]; then
-        check_warn "$script last run: never recorded"
-        continue
-    fi
-
-    STATUS="$(grep -E '^status=' "$STATUS_FILE" 2>/dev/null | head -n 1 | cut -d= -f2-)"
-    EXIT_CODE="$(grep -E '^exit_code=' "$STATUS_FILE" 2>/dev/null | head -n 1 | cut -d= -f2-)"
-    FINISHED_AT="$(grep -E '^finished_at=' "$STATUS_FILE" 2>/dev/null | head -n 1 | cut -d= -f2-)"
-    LOG_FILE="$(grep -E '^log_file=' "$STATUS_FILE" 2>/dev/null | head -n 1 | cut -d= -f2-)"
+# Only recorded runs are judged: a command you never needed is not a problem.
+for STATUS_FILE in "$SCRIPT_STATUS_DIR"/*.status; do
+    [[ -f "$STATUS_FILE" ]] || continue
+    script="$(basename "$STATUS_FILE" .status)"
+    STATUS="$(sed -n 's/^status=//p' "$STATUS_FILE" | head -n 1)"
+    FINISHED_AT="$(sed -n 's/^finished_at=//p' "$STATUS_FILE" | head -n 1)"
+    LOG_FILE="$(sed -n 's/^log_file=//p' "$STATUS_FILE" | head -n 1)"
 
     if [[ "$STATUS" == "success" ]]; then
-        check_ok "$script last run: $FINISHED_AT (success, exit $EXIT_CODE)"
+        check_ok "$script last run: $FINISHED_AT"
     else
-        check_warn "$script last run: $FINISHED_AT (${STATUS:-unknown}, exit ${EXIT_CODE:-unknown})"
-    fi
-
-    if [[ -n "$LOG_FILE" ]]; then
-        echo "   Log: $LOG_FILE"
+        check_warn "$script last run failed: $FINISHED_AT${LOG_FILE:+ — log: $LOG_FILE}"
     fi
 done
 
 # ── Summary ─────────────────────────────────────────────
 
 echo
-echo "── 📊 Doctor summary ──────────────────────────────"
-echo "✅ OK:            $OK_COUNT"
-echo "⚠️  Warnings:      $WARN_COUNT"
-echo "❌ Problems:      $FAIL_COUNT"
+echo "── 📊 $OK_COUNT OK · $WARN_COUNT warning(s) · $FAIL_COUNT problem(s)"
+if [[ "$VERBOSE" -eq 0 ]]; then
+    echo "   Only deviations are shown; run 'mm doctor --verbose' for every check."
+fi
 
 if [[ "$FAIL_COUNT" -gt 0 ]]; then
     exit 1

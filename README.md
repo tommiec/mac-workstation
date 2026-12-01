@@ -66,7 +66,8 @@ document history. macOS updates are opened in System Settings so authentication
 never passes through the terminal.
 
 `mm doctor` is read-only. It checks installation drift, Homebrew, Ollama, Git,
-SSH hygiene, logs and recent script results. `mm selftest` complements it by
+SSH hygiene and recent script results, and prints only deviations plus a
+summary; `mm doctor --verbose` lists every check. `mm selftest` complements it by
 proving that safety checks reject invalid states.
 
 ## Ollama
