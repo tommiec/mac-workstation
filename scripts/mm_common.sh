@@ -239,7 +239,7 @@ install_managed_git_config() {
 #
 # The name, email and forge URLs are personal data and internal network
 # topology, so they live in that one machine-local file — kept in the encrypted
-# vault by mm_backup_git.sh, never in this public repository. This repo
+# vault by mm backup, never in this public repository. This repo
 # holds the mechanism; the vault holds the values.
 #
 # The file is in git-config format, so git itself parses it and no hand-written
@@ -311,20 +311,6 @@ install_managed_git_identity() {
                 "~/.config/git/identity-$forge" || return 1
         done < <(git config --file "$GIT_PROFILE_CONF" --get-all "forge.$forge.url" 2>/dev/null)
     done < <(git_profile_forges)
-}
-
-# Mirrors the git profile into the vault, next to the SSH and GPG material.
-# Called by mm_backup_git.sh while the vault is already mounted; the
-# caller is responsible for mounting and ejecting.
-backup_git_profile() {
-    local dst="$VAULT_MOUNT_POINT/git-profile"
-
-    [[ -n "$VAULT_MOUNT_POINT" && -d "$VAULT_MOUNT_POINT" ]] || return 1
-    [[ -f "$GIT_PROFILE_CONF" ]] || return 1
-
-    mkdir -p "$dst" || return 1
-    cp "$GIT_PROFILE_CONF" "$dst/git-profile.conf" || return 1
-    chmod 600 "$dst/git-profile.conf" 2>/dev/null || true
 }
 
 # Verifies that a written backup still matches its source. Files use SHA-256;
@@ -518,11 +504,11 @@ setup_icloud_downloads_link() {
 }
 
 # ── Encrypted vault (iCloud sparsebundle) ───────────────
-# Shared by the SSH and GPG backup scripts. Usage pattern:
-#   ensure_vault    → create the sparsebundle on first use
+# Used by mm_backup.sh and mm_restore.sh:
+#   ensure_vault    → create the sparsebundle on first use (backup only;
+#                     restore refuses to run without an existing vault)
 #   vault_mount     → sets VAULT_MOUNT_POINT; VAULT_MOUNTED_BY_SCRIPT=1 when
-#                     this process attached it; child backup scripts reuse
-#                     the parent's mount)
+#                     this process attached it
 #   vault_eject     → call from the EXIT trap; only ejects what we mounted
 
 VAULT_PATH="$ICLOUD_DRIVE_ROOT/Secure Vault/Secrets.sparsebundle"
@@ -555,15 +541,6 @@ ensure_vault() {
 
 vault_mount() {
     local attach_out=""
-
-    # An orchestrator such as mm_backup.sh can mount the vault once and pass
-    # the actual mount path to child backup scripts. This also works when
-    # macOS had to append " 1" to the volume name because of a name clash.
-    if [[ -n "${MM_VAULT_MOUNT_POINT:-}" && -d "$MM_VAULT_MOUNT_POINT" ]]; then
-        VAULT_MOUNT_POINT="$MM_VAULT_MOUNT_POINT"
-        echo "Using vault mounted by parent: $VAULT_MOUNT_POINT"
-        return 0
-    fi
 
     echo "Mounting vault..."
     attach_out="$(diskutil image attach --mountOptions nobrowse "$VAULT_PATH")" || return 1

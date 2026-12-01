@@ -89,7 +89,7 @@ else
 fi
 
 MANAGED_SCRIPTS=(mm_common.sh mm_auto.sh mm_maintain.sh mm_install.sh mm_doctor.sh mm_triage.sh \
-    mm_backup.sh mm_backup_ssh.sh mm_backup_gpg.sh mm_backup_git.sh mm_restore.sh mm_selftest.sh)
+    mm_backup.sh mm_restore.sh mm_selftest.sh)
 SCRIPT_PROBLEMS=""
 for f in "${MANAGED_SCRIPTS[@]}"; do
     if [[ ! -f "$SCRIPTS_DIR/$f" ]]; then
@@ -516,6 +516,7 @@ fi
 for STATUS_FILE in "$SCRIPT_STATUS_DIR"/*.status; do
     [[ -f "$STATUS_FILE" ]] || continue
     script="$(basename "$STATUS_FILE" .status)"
+    [[ -f "$SCRIPTS_DIR/$script" ]] || continue
     STATUS="$(sed -n 's/^status=//p' "$STATUS_FILE" | head -n 1)"
     FINISHED_AT="$(sed -n 's/^finished_at=//p' "$STATUS_FILE" | head -n 1)"
     LOG_FILE="$(sed -n 's/^log_file=//p' "$STATUS_FILE" | head -n 1)"

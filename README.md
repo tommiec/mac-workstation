@@ -133,7 +133,8 @@ Recovery material lives in one encrypted sparsebundle:
 `mm backup` mounts it once and writes:
 
 - `ssh-backup/`: a mirror of `~/.ssh`
-- `gpg-backup/`: portable exports, a full `~/.gnupg` copy and archives
+- `gpg-backup/`: portable exports, a full `~/.gnupg` copy and the 10 most
+  recent archives
 - `git-profile/`: the machine-local Git identity
 - `pem-archive/`: manual storage; created if absent, never synced or restored
 

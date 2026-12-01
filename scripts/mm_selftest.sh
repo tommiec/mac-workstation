@@ -111,22 +111,6 @@ expect_gpgsign_state() {
     GIT_CONFIG_GLOBAL="$config" git_commit_signing_enabled
 }
 
-expect_vault_handoff() {
-    local mount="$WORK_DIR/mounted-vault"
-    local previous_mount="$VAULT_MOUNT_POINT"
-    local previous_mounted_by_script="$VAULT_MOUNTED_BY_SCRIPT"
-    local result=1
-
-    mkdir -p "$mount"
-    MM_VAULT_MOUNT_POINT="$mount" vault_mount >/dev/null \
-        && [[ "$VAULT_MOUNT_POINT" == "$mount" ]] \
-        && [[ "$VAULT_MOUNTED_BY_SCRIPT" -eq 0 ]] && result=0
-
-    VAULT_MOUNT_POINT="$previous_mount"
-    VAULT_MOUNTED_BY_SCRIPT="$previous_mounted_by_script"
-    return "$result"
-}
-
 # Neither iCloud consumer may fabricate the CloudDocs root on a signed-out Mac.
 expect_no_fake_icloud_root() (
     ICLOUD_DRIVE_ROOT="$WORK_DIR/signed-out/CloudDocs"
@@ -158,6 +142,7 @@ expect_failed_step() (
 
 expect_failed_eject() (
     VAULT_MOUNT_POINT="$WORK_DIR/mounted-vault"
+    mkdir -p "$VAULT_MOUNT_POINT"
     VAULT_MOUNTED_BY_SCRIPT=1
     diskutil() { return 1; }
     ! vault_eject >/dev/null 2>&1
@@ -165,6 +150,7 @@ expect_failed_eject() (
 
 expect_successful_eject() (
     VAULT_MOUNT_POINT="$WORK_DIR/mounted-vault"
+    mkdir -p "$VAULT_MOUNT_POINT"
     VAULT_MOUNTED_BY_SCRIPT=1
     diskutil() { return 0; }
     vault_eject >/dev/null && [[ "$VAULT_MOUNTED_BY_SCRIPT" -eq 0 ]]
@@ -209,7 +195,6 @@ expect_logic 0 "backup: no flags selects all sections" expect_backup_selection "
 expect_logic 0 "backup: --ssh selects SSH only" expect_backup_selection "1,0,0" --ssh
 expect_logic 0 "backup: GPG and git flags compose" expect_backup_selection "0,1,1" --gpg --git-profile
 expect_logic 1 "backup: unknown option is rejected" expect_backup_rejects_unknown_option
-expect_logic 0 "backup: child reuses parent vault mount" expect_vault_handoff
 expect_logic 0 "icloud: never fabricates CloudDocs root" expect_no_fake_icloud_root
 expect_logic 0 "icloud: creates Downloads shortcut" expect_icloud_downloads_link
 expect_logic 0 "failed step marks run failed" expect_failed_step

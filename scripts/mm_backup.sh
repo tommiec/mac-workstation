@@ -1,17 +1,17 @@
 #!/bin/bash
 # =========================================================
 # mm_backup.sh
-# Back up SSH, GPG material and the git profile in one vault session.
+# Back up SSH, GPG and the git profile into the encrypted iCloud vault.
 #
 # Usage:
-#   mm backup                         # back up every supported section
+#   mm backup                         # every section
 #   mm backup --ssh                   # SSH only
 #   mm backup --gpg                   # GPG only
 #   mm backup --git-profile           # git profile only
 #
-# The individual mm_backup_*.sh scripts remain usable on their own. This
-# command mounts the encrypted vault once, passes that mount to each selected
-# script, and ejects it once all selected sections have finished.
+# The vault is created on first use and mounted once. Every section is
+# verified by checksum after writing; a failing section does not stop the
+# others, but fails the run. Counterpart: mm_restore.sh.
 # =========================================================
 
 set -o pipefail
@@ -20,10 +20,13 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/mm_common.sh"
 
+GPG_ARCHIVES_KEPT=10
+SSH_FILTERS=(--exclude 'agent/' --exclude '*.sock' --exclude 'control-*' --exclude '.DS_Store')
+GPG_FILTERS=(--exclude 'S.*' --exclude '*.lock')
+
 DO_SSH=0
 DO_GPG=0
 DO_GIT_PROFILE=0
-BACKUP_FAILED=0
 
 usage() {
     cat <<'EOF'
@@ -60,20 +63,155 @@ parse_backup_options() {
     fi
 }
 
-run_backup() {
-    local label="$1"
-    local script="$2"
+# Usage: write_manifest <dir> [key=value ...]
+write_manifest() {
+    local dir="$1"
+    shift
+    {
+        echo "created_at=$(date '+%Y-%m-%d %H:%M:%S %z')"
+        echo "vault=$VAULT_PATH"
+        printf '%s\n' "$@"
+    } > "$dir/manifest.txt"
+}
 
-    if MM_VAULT_MOUNT_POINT="$VAULT_MOUNT_POINT" bash "$SCRIPT_DIR/$script"; then
-        log_ok "$label backup completed"
-    else
-        log_warn "$label backup failed"
-        BACKUP_FAILED=1
+count_files() {
+    find "$1" -type f 2>/dev/null | wc -l | tr -d ' '
+}
+
+# Each section takes the mounted vault as $1 and owns one folder in it.
+
+backup_ssh() {
+    local src="$HOME/.ssh" dst="$1/ssh-backup"
+
+    echo
+    echo "── 🔐 SSH ────────────────────────────────────────"
+
+    if [[ ! -d "$src" ]]; then
+        log_error "SSH backup failed: $src not found"
+        return 1
     fi
+
+    # pem-archive/ is manual storage: created here, never synced or restored.
+    mkdir -p "$dst" "$1/pem-archive" || return 1
+    if ! rsync -a --delete "${SSH_FILTERS[@]}" "$src/" "$dst/.ssh/"; then
+        log_error "SSH backup failed while copying"
+        return 1
+    fi
+    chmod 700 "$dst/.ssh"
+
+    if ! verify_backup "$src" "$dst/.ssh" "${SSH_FILTERS[@]}"; then
+        log_error "SSH backup verification failed"
+        return 1
+    fi
+    write_manifest "$dst" "source=$src" "excluded=agent/, *.sock, control-*, .DS_Store"
+    log_ok "SSH backed up and verified ($(count_files "$dst/.ssh") files)"
+}
+
+backup_gpg() {
+    local src="${GNUPGHOME:-$HOME/.gnupg}" tmp status=0
+
+    echo
+    echo "── 🔏 GPG ────────────────────────────────────────"
+
+    if [[ ! -d "$src" ]]; then
+        log_error "GPG backup failed: $src not found"
+        return 1
+    fi
+    if ! command -v gpg >/dev/null 2>&1; then
+        log_error "GPG backup failed: gpg not installed"
+        return 1
+    fi
+
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/mm_gpg_backup.XXXXXX")" || return 1
+    chmod 700 "$tmp"
+    write_gpg_backup "$src" "$tmp" "$1/gpg-backup" || status=1
+    rm -rf "$tmp"
+    return "$status"
+}
+
+# Builds the snapshot in <tmp>, then writes it to <dst>/latest plus a
+# timestamped archive. Three checks, each with its own purpose: the snapshot
+# matches the source, latest matches the snapshot, and the archive extracts to
+# the snapshot. Only then are archives beyond GPG_ARCHIVES_KEPT pruned.
+write_gpg_backup() {
+    local src="$1" tmp="$2" dst="$3"
+    local archive secret_count
+
+    archive="$dst/archives/gpg-backup-$(date '+%Y-%m-%d_%H-%M-%S').tar.gz"
+    mkdir -p "$tmp/portable" "$tmp/full-gnupg/.gnupg" "$dst/latest" "$dst/archives" || return 1
+
+    # A running agent can hold keyring files open while they are copied.
+    gpgconf --kill all >/dev/null 2>&1 || true
+
+    if ! gpg --list-secret-keys --keyid-format LONG > "$tmp/portable/secret-keys-list.txt" \
+        || ! gpg --export --armor > "$tmp/portable/public-keys.asc" \
+        || ! gpg --export-ownertrust > "$tmp/portable/ownertrust.txt"; then
+        log_error "GPG backup failed while exporting"
+        return 1
+    fi
+    secret_count="$(grep -c '^sec ' "$tmp/portable/secret-keys-list.txt" || true)"
+    if [[ "$secret_count" -gt 0 ]]; then
+        if ! gpg --export-secret-keys --armor > "$tmp/portable/secret-keys.asc"; then
+            log_error "GPG backup failed while exporting secret keys"
+            return 1
+        fi
+    else
+        : > "$tmp/portable/secret-keys.asc"
+    fi
+
+    if ! rsync -rltpgo --delete "${GPG_FILTERS[@]}" "$src/" "$tmp/full-gnupg/.gnupg/" \
+        || ! verify_backup "$src" "$tmp/full-gnupg/.gnupg" "${GPG_FILTERS[@]}"; then
+        log_error "GPG backup failed: snapshot does not match $src"
+        return 1
+    fi
+    write_manifest "$tmp" "source=$src" "secret_key_count=$secret_count" \
+        "portable_exports=public-keys.asc, secret-keys.asc, ownertrust.txt, secret-keys-list.txt" \
+        "full_copy=full-gnupg/.gnupg" "excluded=S.*, *.lock"
+
+    if ! rsync -a --delete "$tmp/" "$dst/latest/" || ! verify_backup "$tmp" "$dst/latest"; then
+        log_error "GPG backup failed: latest does not match the snapshot"
+        return 1
+    fi
+
+    mkdir "$tmp/.verify" || return 1
+    if ! tar -czf "$archive" -C "$tmp" portable full-gnupg manifest.txt \
+        || ! tar -xzf "$archive" -C "$tmp/.verify" \
+        || ! verify_backup "$tmp" "$tmp/.verify" --exclude '.verify/'; then
+        log_error "GPG backup failed: archive does not match the snapshot"
+        return 1
+    fi
+
+    find "$dst/archives" -maxdepth 1 -name 'gpg-backup-*.tar.gz' | sort -r \
+        | tail -n "+$((GPG_ARCHIVES_KEPT + 1))" | while IFS= read -r old; do rm -f "$old"; done
+
+    log_ok "GPG backed up and verified ($secret_count secret key(s); last $GPG_ARCHIVES_KEPT archives kept)"
+}
+
+backup_git_profile() {
+    local dst="$1/git-profile"
+
+    echo
+    echo "── 🪪  Git profile ────────────────────────────────"
+
+    if [[ ! -f "$GIT_PROFILE_CONF" ]]; then
+        log_error "Git profile backup failed: $GIT_PROFILE_CONF not found"
+        return 1
+    fi
+
+    mkdir -p "$dst" || return 1
+    if ! cp "$GIT_PROFILE_CONF" "$dst/git-profile.conf" \
+        || ! chmod 600 "$dst/git-profile.conf" \
+        || ! verify_backup "$GIT_PROFILE_CONF" "$dst/git-profile.conf"; then
+        log_error "Git profile backup failed"
+        return 1
+    fi
+    write_manifest "$dst" "source=$GIT_PROFILE_CONF" "restore=mm restore --git-profile --apply" \
+        "note=forge credentials live in the Keychain and are deliberately not backed up"
+    log_ok "Git profile backed up and verified (forges: $(git_profile_forges | tr '\n' ' '))"
 }
 
 main() {
-    local parse_status
+    local parse_status failed=0
 
     parse_backup_options "$@"
     parse_status=$?
@@ -83,48 +221,39 @@ main() {
         exit "$parse_status"
     fi
 
-    BACKUP_FAILED=0
     trap 'finish_vault_run "mm_backup.sh" "$?"' EXIT
 
     echo "── 🔐 Secrets backup ──"
     echo
     echo "Vault: $VAULT_PATH"
-    echo "The vault is mounted once for all selected backup sections."
-    echo
 
     if ! ensure_vault; then
-        echo "❌ Could not create encrypted sparsebundle"
+        echo "❌ Could not create the encrypted vault"
         exit 1
     fi
-
     if ! vault_mount; then
-        echo "❌ Could not mount encrypted sparsebundle"
+        echo "❌ Could not mount the vault"
         exit 1
     fi
 
-    [[ "$DO_SSH" -eq 1 ]] && run_backup "SSH" "mm_backup_ssh.sh"
-    [[ "$DO_GPG" -eq 1 ]] && run_backup "GPG" "mm_backup_gpg.sh"
-    [[ "$DO_GIT_PROFILE" -eq 1 ]] && run_backup "Git profile" "mm_backup_git.sh"
-
-    echo
-    echo "── 📊 Backup summary ─────────────────────────────"
-    if [[ "$BACKUP_FAILED" -eq 0 ]]; then
-        echo "✅ All selected backups completed"
-    else
-        echo "❌ One or more selected backups failed; see the warnings above."
+    if [[ "$DO_SSH" -eq 1 ]]; then
+        backup_ssh "$VAULT_MOUNT_POINT" || failed=1
+    fi
+    if [[ "$DO_GPG" -eq 1 ]]; then
+        backup_gpg "$VAULT_MOUNT_POINT" || failed=1
+    fi
+    if [[ "$DO_GIT_PROFILE" -eq 1 ]]; then
+        backup_git_profile "$VAULT_MOUNT_POINT" || failed=1
     fi
 
+    summary_print
     if [[ "$VAULT_MOUNTED_BY_SCRIPT" -eq 1 ]]; then
-        echo "   The vault will now be unmounted. Wait for iCloud Drive to finish syncing it."
-    else
-        echo "   The vault was already mounted, so it will stay open."
+        echo "   The vault will now be ejected. Let iCloud Drive finish syncing it."
     fi
-
-    exit "$BACKUP_FAILED"
+    exit "$failed"
 }
 
-# Allow the option parser to be sourced by mm_selftest.sh without touching the
-# vault. Executing this file directly still runs the full backup command.
+# Only run when executed: mm_selftest.sh sources this file for the parser.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"
 fi
