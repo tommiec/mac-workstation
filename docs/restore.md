@@ -66,7 +66,7 @@ authentication again.
 
 `gpg-backup/latest` is updated in place, so an interrupted or failed backup can
 leave it with files from two runs. Run `mm backup` again, or restore GPG from
-the newest verified archive instead:
+the newest usable archive instead:
 
 ```bash
 mm restore --gpg --from-archive
@@ -75,8 +75,9 @@ mm restore --gpg --from-archive --apply
 
 The archive is unpacked inside the vault and removed afterwards; the import is
 the same as from `latest`. Archives from before December 2026 could stay
-behind unverified after a failed backup, so an archive that does not extract is
-skipped with a warning in favour of the next older one.
+behind unverified after a failed backup, so an archive that does not extract,
+or lacks the files the restore needs, is skipped with a warning in favour of the
+next older one.
 
 ## 5. Optional: commit signing
 

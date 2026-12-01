@@ -66,7 +66,7 @@ Usage: mm restore [--ssh] [--gpg] [--git-profile] [--full-gnupg] [--from-archive
   --git-profile  Restore the commit identity and forge routing only.
   --full-gnupg   With --gpg: replace ~/.gnupg with the full backup copy
                  instead of importing the portable exports.
-  --from-archive With --gpg: restore from the newest readable archive instead
+  --from-archive With --gpg: restore from the newest usable archive instead
                  of latest, for example after a failed backup.
   --apply        Perform the restore. Without this everything is a dry run.
   -h, --help     Show this help.
@@ -87,6 +87,13 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
+# Checked before the default selection below: these options must never widen
+# a GPG-only intent into an SSH and git-profile restore as well.
+if [[ ("$FULL_GNUPG" -eq 1 || "$FROM_ARCHIVE" -eq 1) && "$DO_GPG" -eq 0 ]]; then
+    echo "❌ --full-gnupg and --from-archive require an explicit --gpg"
+    exit 1
+fi
+
 # No section flags means every section.
 if [[ "$DO_SSH" -eq 0 && "$DO_GPG" -eq 0 && "$DO_GIT_PROFILE" -eq 0 ]]; then
     DO_SSH=1
@@ -94,10 +101,6 @@ if [[ "$DO_SSH" -eq 0 && "$DO_GPG" -eq 0 && "$DO_GIT_PROFILE" -eq 0 ]]; then
     DO_GIT_PROFILE=1
 fi
 
-if [[ ("$FULL_GNUPG" -eq 1 || "$FROM_ARCHIVE" -eq 1) && "$DO_GPG" -eq 0 ]]; then
-    echo "❌ --full-gnupg and --from-archive only apply together with --gpg"
-    exit 1
-fi
 
 echo "── ♻️  Secrets restore ──"
 echo
@@ -235,9 +238,21 @@ harden_ssh_permissions() {
 }
 
 # ── GPG ─────────────────────────────────────────────────
-# Sets GPG_SOURCE_DIR: latest, or with --from-archive the newest archive that
-# extracts, unpacked inside the vault. An unreadable archive is skipped with a
-# warning, so the same import logic serves both sources.
+# True when <dir> holds what the chosen restore mode needs. An empty secret
+# export is valid: a keyring with only public keys.
+gpg_backup_complete() {
+    if [[ "$FULL_GNUPG" -eq 1 ]]; then
+        [[ -d "$1/full-gnupg/.gnupg" ]]
+    else
+        [[ -f "$1/portable/public-keys.asc" && -f "$1/portable/secret-keys.asc" \
+            && -f "$1/portable/ownertrust.txt" ]]
+    fi
+}
+
+# Sets GPG_SOURCE_DIR: latest, or with --from-archive the newest usable
+# archive, unpacked inside the vault. An archive that does not extract or lacks
+# what the restore mode needs is skipped with a warning, so the same import
+# logic serves both sources.
 select_gpg_source() {
     local archive dir
 
@@ -247,15 +262,15 @@ select_gpg_source() {
     RESTORE_TMP="$(mktemp -d "$VAULT_MOUNT_POINT/.gpg-restore.XXXXXX")" || return 1
     while IFS= read -r archive; do
         dir="$(mktemp -d "$RESTORE_TMP/archive.XXXXXX")" || return 1
-        if tar -xzf "$archive" -C "$dir" 2>/dev/null; then
+        if tar -xzf "$archive" -C "$dir" 2>/dev/null && gpg_backup_complete "$dir"; then
             log_info "Restoring from archive $(basename "$archive")"
             GPG_SOURCE_DIR="$dir"
             return 0
         fi
-        log_warn "Skipping unreadable archive $(basename "$archive")"
+        log_warn "Skipping unreadable or incomplete archive $(basename "$archive")"
     done < <(find "$VAULT_MOUNT_POINT/gpg-backup/archives" -maxdepth 1 \
         -name 'gpg-backup-*.tar.gz' 2>/dev/null | sort -r)
-    log_warn "No readable GPG archive in the vault"
+    log_warn "No usable GPG archive in the vault"
     return 1
 }
 
