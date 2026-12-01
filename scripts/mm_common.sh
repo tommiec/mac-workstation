@@ -253,11 +253,18 @@ install_managed_git_config() {
 #       url   = git@github.com:**
 #       email = ...               <- optional, overrides [user] for this forge
 #
-# Every git config write below is single-valued, so re-running replaces rather
-# than appends, and nothing else in ~/.gitconfig is touched.
+# Re-running first removes exactly the includeIf values and identity files it
+# wrote before, then writes them again; nothing else in ~/.gitconfig is touched.
 
 git_profile_get() {
     git config --file "$GIT_PROFILE_CONF" --get "$1" 2>/dev/null
+}
+
+# Prints user.<name|email> for a forge, falling back to the profile's [user].
+git_profile_identity() {
+    local value
+    value="$(git_profile_get "forge.$1.$2")"
+    printf '%s\n' "${value:-$(git_profile_get "user.$2")}"
 }
 
 # Prints the forge names declared in the profile, derived from the url keys.
@@ -267,8 +274,7 @@ git_profile_forges() {
 }
 
 install_managed_git_identity() {
-    local forge name email url identity_file
-    local default_name default_email managed_rules key value
+    local forge forges url managed_rules key value
 
     # A fresh Mac has no profile yet: 'mm restore' needs rsync, gpg and the mm
     # command, so the installer necessarily runs before any profile can exist.
@@ -284,43 +290,43 @@ install_managed_git_identity() {
 
     chmod 600 "$GIT_PROFILE_CONF" 2>/dev/null || true
 
-    # Start clean, so a forge or URL dropped from the profile stops routing:
-    # remove the identity files and includeIf rules written earlier. includeIf
-    # entries that point elsewhere are not ours and stay.
-    rm -f "${LOCAL_GIT_IDENTITY_PREFIX}"-* || return 1
-    managed_rules="$(git config --global --get-regexp '^includeif\..*\.path$' 2>/dev/null)"
-    while read -r key value; do
-        [[ "$value" == *"/.config/git/identity-"* ]] || continue
-        git config --global --unset-all "$key" || return 1
-    done <<< "$managed_rules"
-
-    default_name="$(git_profile_get user.name)"
-    default_email="$(git_profile_get user.email)"
-
+    # Validate before changing anything: an incomplete profile must leave the
+    # working configuration intact.
+    forges="$(git_profile_forges)"
     while IFS= read -r forge; do
         [[ -n "$forge" ]] || continue
-        name="$(git_profile_get "forge.$forge.name")"
-        email="$(git_profile_get "forge.$forge.email")"
-        name="${name:-$default_name}"
-        email="${email:-$default_email}"
-
-        if [[ -z "$name" || -z "$email" ]]; then
+        if [[ -z "$(git_profile_identity "$forge" name)" || -z "$(git_profile_identity "$forge" email)" ]]; then
             echo "Git profile has no identity for forge '$forge'" >&2
             return 1
         fi
+    done <<< "$forges"
 
-        identity_file="${LOCAL_GIT_IDENTITY_PREFIX}-$forge"
-        printf '[user]\n    name = %s\n    email = %s\n' "$name" "$email" \
-            > "$identity_file" || return 1
-        chmod 600 "$identity_file" || return 1
+    # Remove exactly what this function wrote before, so a forge or URL dropped
+    # from the profile stops routing. Other values, even under the same
+    # includeIf condition, are not ours and stay.
+    managed_rules="$(git config --global --get-regexp '^includeif\..*\.path$' 2>/dev/null)"
+    # The ~ is literal: git stores the value exactly as written below.
+    # shellcheck disable=SC2088
+    while read -r key value; do
+        [[ "$value" == "~/.config/git/identity-"* ]] || continue
+        git config --global --fixed-value --unset-all "$key" "$value" || return 1
+        rm -f "${LOCAL_GIT_IDENTITY_PREFIX}-${value#"~/.config/git/identity-"}" || return 1
+    done <<< "$managed_rules"
 
+    while IFS= read -r forge; do
+        [[ -n "$forge" ]] || continue
+        printf '[user]\n    name = %s\n    email = %s\n' \
+            "$(git_profile_identity "$forge" name)" "$(git_profile_identity "$forge" email)" \
+            > "${LOCAL_GIT_IDENTITY_PREFIX}-$forge" || return 1
+        chmod 600 "${LOCAL_GIT_IDENTITY_PREFIX}-$forge" || return 1
+
+        # --add: the condition may also carry values that are not ours.
         while IFS= read -r url; do
             [[ -n "$url" ]] || continue
-            git config --global \
-                "includeIf.hasconfig:remote.*.url:${url}.path" \
+            git config --global --add "includeIf.hasconfig:remote.*.url:${url}.path" \
                 "~/.config/git/identity-$forge" || return 1
         done < <(git config --file "$GIT_PROFILE_CONF" --get-all "forge.$forge.url" 2>/dev/null)
-    done < <(git_profile_forges)
+    done <<< "$forges"
 }
 
 # Verifies that a written backup still matches its source. Files use SHA-256;

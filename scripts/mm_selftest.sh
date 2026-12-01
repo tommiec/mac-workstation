@@ -341,6 +341,30 @@ expect_dropped_forge_unrouted() (
     [[ -z "$email" && -z "$stale_file" ]]
 )
 expect_logic 0 "a dropped forge no longer routes" expect_dropped_forge_unrouted
+
+# A value that is not ours under the same includeIf condition must survive
+# regeneration; only the identity value is ours.
+expect_foreign_include_kept() (
+    local key="includeIf.hasconfig:remote.*.url:https://first.example.com/**.path"
+    git config --global --add "$key" "$WORK_DIR/manual.gitconfig"
+    install_managed_git_identity >/dev/null
+    git config --global --get-all "$key" | grep -Fxq "$WORK_DIR/manual.gitconfig" \
+        && [[ "$(git config --global --get-all "$key" | wc -l | tr -d ' ')" -eq 2 ]] \
+        && git config --global --fixed-value --unset "$key" "$WORK_DIR/manual.gitconfig"
+)
+expect_logic 0 "a foreign include on the same condition stays" expect_foreign_include_kept
+
+# An incomplete profile must fail without tearing down the working setup.
+expect_incomplete_profile_harmless() (
+    local before
+    before="$(git config --global --get-regexp '^includeif' | sort)"
+    GIT_PROFILE_CONF="$WORK_DIR/incomplete.conf"
+    git config --file "$GIT_PROFILE_CONF" forge.first.url "https://first.example.com/**"
+    ! install_managed_git_identity >/dev/null 2>&1 \
+        && [[ "$(git config --global --get-regexp '^includeif' | sort)" == "$before" ]] \
+        && [[ -f "$LOCAL_GIT_IDENTITY_PREFIX-first" ]]
+)
+expect_logic 0 "an incomplete profile changes nothing" expect_incomplete_profile_harmless
 echo
 
 # ── Forge-independent tests ─────────────────────────────
