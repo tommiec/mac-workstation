@@ -277,7 +277,7 @@ install_managed_git_identity() {
     # name or email. The safety keys in setup_git_global already guarantee that a
     # machine in this state refuses to commit rather than guessing an address.
     if [[ ! -f "$GIT_PROFILE_CONF" ]]; then
-        log_warn "Git identity deferred: restore git-profile.conf with 'mm restore --git-profile --apply', then rerun 'mm install'"
+        log_warn "Git identity deferred: restore git-profile.conf with 'mm restore --git-profile --apply'"
         log_info "Until then git refuses every commit — fail-closed by design, see ~/Repositories/GIT.md"
         return 0
     fi

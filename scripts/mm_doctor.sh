@@ -201,7 +201,7 @@ if [[ -f "$GIT_PROFILE_CONF" ]]; then
     done < <(git_profile_forges)
 else
     check_fail "Git profile missing: $GIT_PROFILE_CONF"
-    echo "   Restore it with 'mm restore --git-profile --apply', then run 'mm install'"
+    echo "   Restore it with 'mm restore --git-profile --apply'"
 fi
 
 # Every repository in the managed workspace must resolve an identity, and it must

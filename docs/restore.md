@@ -21,7 +21,7 @@ bash ~/Repositories/dev/mac-workstation/scripts/mm_install.sh
 ```
 
 A missing Git profile warning is expected: the profile is restored in step 4.
-Until step 5 regenerates the identity files, Git deliberately refuses commits.
+Until then, Git deliberately refuses commits.
 
 For an urgent SSH-only restore, skip the full install:
 
@@ -55,18 +55,14 @@ macOS requests the vault password; the script never receives or logs it.
   keyring. Existing ownertrust is exported first.
 - `mm restore --gpg --full-gnupg --apply` instead replaces `~/.gnupg`, moving
   the previous directory aside.
-- The Git profile is restored to `~/.config/git/git-profile.conf`.
+- The Git profile is restored to `~/.config/git/git-profile.conf`, and the
+  per-forge identity files and `includeIf` rules are regenerated from it.
 - Nothing is deleted, and `pem-archive/` is never restored automatically.
 
-## 5. Regenerate Git identity
-
-```bash
-mm install
-```
-
-This turns the restored profile into per-forge identity files and `includeIf`
-rules. Forge credentials are not backed up, so the first push may require
+Forge credentials are not backed up, so the first push may require
 authentication again.
+
+## 5. Optional: commit signing
 
 Enable commit signing only when the restored GPG key should be used for it:
 

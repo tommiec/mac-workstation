@@ -70,7 +70,7 @@ cat > "$VAULT_MOUNT_POINT/git-profile/manifest.txt" <<EOF
 source=$GIT_PROFILE_CONF
 created_at=$(date '+%Y-%m-%d %H:%M:%S %z')
 vault=$VAULT_PATH
-restore=mm restore --git-profile --apply, then mm install
+restore=mm restore --git-profile --apply
 note=forge credentials live in the Keychain and are deliberately not backed up
 EOF
 
@@ -78,9 +78,6 @@ echo "✅ Git profile backup complete"
 echo "   Checksum: verified"
 echo "   Backup: $BACKUP_FILE"
 echo "   Forges: $(git_profile_forges | tr '\n' ' ')"
-echo
-echo "   Restoring this file is only half the job: 'mm install' turns it into"
-echo "   the identity files and includeIf rules."
 echo
 if [[ "$VAULT_MOUNTED_BY_SCRIPT" -eq 1 ]]; then
     echo "The vault will now be unmounted. Wait for iCloud Drive to finish syncing it."

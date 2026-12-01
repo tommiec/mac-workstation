@@ -11,8 +11,7 @@
 #   mm restore --ssh --apply    # restore SSH only
 #   mm restore --gpg --apply    # restore GPG only
 #   mm restore --git-profile --apply
-#                               # restore the commit identity only; follow with
-#                               # 'mm install' to regenerate the identity files
+#                               # restore the commit identity only
 #   mm restore --gpg --full-gnupg --apply
 #                               # replace ~/.gnupg wholesale instead of
 #                               # importing the portable exports
@@ -23,8 +22,8 @@
 #   - Copies ssh-backup/.ssh into ~/.ssh and hardens the permissions
 #   - Imports the portable GPG exports (public keys, secret keys, ownertrust)
 #     INTO the existing keyring; use --full-gnupg to replace it instead
-#   - Copies git-profile/git-profile.conf into ~/.config/git; 'mm install' then
-#     turns it into the identity files and includeIf rules
+#   - Copies git-profile/git-profile.conf into ~/.config/git and regenerates
+#     the identity files and includeIf rules from it
 #   - Moves anything it would overwrite aside instead of deleting it
 #   - Never prints key material and never touches pem-archive/
 #
@@ -348,9 +347,9 @@ restore_gpg_full() {
 }
 
 # ── Git profile ─────────────────────────────────────────
-# Holds the commit identity and the forge URLs. Restoring the file is only half
-# the job: 'mm install' turns it into the identity-* files and the includeIf
-# rules, so the reminder below is part of the restore, not an afterthought.
+# Holds the commit identity and the forge URLs. The identity files and
+# includeIf rules are derived from it, so they are regenerated here too, also
+# when the profile already matched but the derived files were missing.
 restore_git_profile() {
     local backup="$VAULT_MOUNT_POINT/git-profile/git-profile.conf"
 
@@ -364,23 +363,25 @@ restore_git_profile() {
 
     if [[ -f "$GIT_PROFILE_CONF" ]] && cmp -s "$backup" "$GIT_PROFILE_CONF"; then
         log_ok "Git profile already matches the vault copy: $GIT_PROFILE_CONF"
-        return 0
+    elif [[ "$DRY_RUN" -eq 1 ]]; then
+        preserve_existing "$GIT_PROFILE_CONF" || return 1
+        log_info "Would restore $backup to $GIT_PROFILE_CONF"
+    else
+        preserve_existing "$GIT_PROFILE_CONF" || return 1
+        mkdir -p "$(dirname "$GIT_PROFILE_CONF")" || return 1
+        cp "$backup" "$GIT_PROFILE_CONF" || return 1
+        chmod 600 "$GIT_PROFILE_CONF" || return 1
+        log_ok "Git profile restored to $GIT_PROFILE_CONF"
     fi
-
-    preserve_existing "$GIT_PROFILE_CONF" || return 1
 
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        log_info "Would restore $backup to $GIT_PROFILE_CONF"
-        log_info "Would then need 'mm install' to regenerate the identity files"
-        log_ok "Git profile restore looks ready"
-        return 0
+        log_info "Would regenerate the per-forge identity files and includeIf rules"
+    elif install_managed_git_identity; then
+        log_ok "Per-forge identity files and includeIf rules regenerated"
+    else
+        log_warn "Could not regenerate the identity files from $GIT_PROFILE_CONF"
+        return 1
     fi
-
-    mkdir -p "$(dirname "$GIT_PROFILE_CONF")" || return 1
-    cp "$backup" "$GIT_PROFILE_CONF" || return 1
-    chmod 600 "$GIT_PROFILE_CONF" || return 1
-    log_ok "Git profile restored to $GIT_PROFILE_CONF"
-    log_info "Run 'mm install' to regenerate ~/.config/git/identity-* and the includeIf rules"
 }
 
 # ── Run ─────────────────────────────────────────────────
@@ -432,14 +433,6 @@ echo
 if [[ "$RESTORE_FAILED" -ne 0 ]]; then
     echo "   ❌ One or more restore steps failed; see the warnings above."
     echo
-fi
-
-# The identity itself now comes from the vault, but the generated identity files
-# and includeIf rules do not: those are 'mm install' output. Flag that gap so a
-# restored machine does not look finished while every commit still fails.
-if [[ "$DO_GIT_PROFILE" -eq 1 && "$DRY_RUN" -eq 0 ]] \
-    && [[ ! -f "${LOCAL_GIT_IDENTITY_PREFIX}-github" ]]; then
-    log_info "No identity files yet; run 'mm install' to generate them from the profile"
 fi
 
 # A failed restore must not be recorded as success by the EXIT trap, or
