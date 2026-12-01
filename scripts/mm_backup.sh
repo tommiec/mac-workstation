@@ -27,6 +27,10 @@ GPG_FILTERS=(--exclude 'S.*' --exclude '*.lock')
 DO_SSH=0
 DO_GPG=0
 DO_GIT_PROFILE=0
+# Plain-text GPG export and unpublished archive of the running backup; the EXIT
+# trap removes both, which also covers Ctrl-C and kill.
+GPG_TMP=""
+GPG_PARTIAL=""
 
 usage() {
     cat <<'EOF'
@@ -97,18 +101,19 @@ backup_ssh() {
         log_error "SSH backup failed while copying"
         return 1
     fi
-    chmod 700 "$dst/.ssh"
-
-    if ! verify_backup "$src" "$dst/.ssh" "${SSH_FILTERS[@]}"; then
+    if ! chmod 700 "$dst/.ssh" || ! verify_backup "$src" "$dst/.ssh" "${SSH_FILTERS[@]}"; then
         log_error "SSH backup verification failed"
         return 1
     fi
-    write_manifest "$dst" "source=$src" "excluded=agent/, *.sock, control-*, .DS_Store"
+    if ! write_manifest "$dst" "source=$src" "excluded=agent/, *.sock, control-*, .DS_Store"; then
+        log_error "SSH backup failed while writing the manifest"
+        return 1
+    fi
     log_ok "SSH backed up and verified ($(count_files "$dst/.ssh") files)"
 }
 
 backup_gpg() {
-    local src="${GNUPGHOME:-$HOME/.gnupg}" tmp status=0
+    local src="${GNUPGHOME:-$HOME/.gnupg}" status=0
 
     echo
     echo "── 🔏 GPG ────────────────────────────────────────"
@@ -122,17 +127,23 @@ backup_gpg() {
         return 1
     fi
 
-    tmp="$(mktemp -d "${TMPDIR:-/tmp}/mm_gpg_backup.XXXXXX")" || return 1
-    chmod 700 "$tmp"
-    write_gpg_backup "$src" "$tmp" "$1/gpg-backup" || status=1
-    rm -rf "$tmp"
+    GPG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/mm_gpg_backup.XXXXXX")" || return 1
+    chmod 700 "$GPG_TMP"
+    write_gpg_backup "$src" "$GPG_TMP" "$1/gpg-backup" || status=1
+    if ! rm -rf "$GPG_TMP"; then
+        log_error "Could not remove the temporary GPG export: $GPG_TMP"
+        return 1
+    fi
+    GPG_TMP=""
     return "$status"
 }
 
 # Builds the snapshot in <tmp>, then writes it to <dst>/latest plus a
 # timestamped archive. Three checks, each with its own purpose: the snapshot
 # matches the source, latest matches the snapshot, and the archive extracts to
-# the snapshot. Only then are archives beyond GPG_ARCHIVES_KEPT pruned.
+# the snapshot. The archive is written under a temporary name and only renamed
+# once verified, so a failed run never counts as a restore point; only then are
+# archives beyond GPG_ARCHIVES_KEPT pruned.
 write_gpg_backup() {
     local src="$1" tmp="$2" dst="$3"
     local archive secret_count
@@ -164,25 +175,39 @@ write_gpg_backup() {
         log_error "GPG backup failed: snapshot does not match $src"
         return 1
     fi
-    write_manifest "$tmp" "source=$src" "secret_key_count=$secret_count" \
+    if ! write_manifest "$tmp" "source=$src" "secret_key_count=$secret_count" \
         "portable_exports=public-keys.asc, secret-keys.asc, ownertrust.txt, secret-keys-list.txt" \
-        "full_copy=full-gnupg/.gnupg" "excluded=S.*, *.lock"
+        "full_copy=full-gnupg/.gnupg" "excluded=S.*, *.lock"; then
+        log_error "GPG backup failed while writing the manifest"
+        return 1
+    fi
 
     if ! rsync -a --delete "$tmp/" "$dst/latest/" || ! verify_backup "$tmp" "$dst/latest"; then
         log_error "GPG backup failed: latest does not match the snapshot"
         return 1
     fi
 
+    if [[ -e "$archive" ]]; then
+        log_error "GPG backup failed: $archive already exists"
+        return 1
+    fi
     mkdir "$tmp/.verify" || return 1
-    if ! tar -czf "$archive" -C "$tmp" portable full-gnupg manifest.txt \
-        || ! tar -xzf "$archive" -C "$tmp/.verify" \
-        || ! verify_backup "$tmp" "$tmp/.verify" --exclude '.verify/'; then
+    GPG_PARTIAL="$(mktemp "$dst/archives/.partial.XXXXXX")" || return 1
+    if ! tar -czf "$GPG_PARTIAL" -C "$tmp" portable full-gnupg manifest.txt \
+        || ! tar -xzf "$GPG_PARTIAL" -C "$tmp/.verify" \
+        || ! verify_backup "$tmp" "$tmp/.verify" --exclude '.verify/' \
+        || ! mv "$GPG_PARTIAL" "$archive"; then
         log_error "GPG backup failed: archive does not match the snapshot"
         return 1
     fi
+    GPG_PARTIAL=""
 
-    find "$dst/archives" -maxdepth 1 -name 'gpg-backup-*.tar.gz' | sort -r \
-        | tail -n "+$((GPG_ARCHIVES_KEPT + 1))" | while IFS= read -r old; do rm -f "$old"; done
+    if ! find "$dst/archives" -maxdepth 1 -name 'gpg-backup-*.tar.gz' | sort -r \
+        | tail -n "+$((GPG_ARCHIVES_KEPT + 1))" \
+        | while IFS= read -r old; do rm -f "$old" || exit 1; done; then
+        log_error "GPG backup written, but removing old archives failed"
+        return 1
+    fi
 
     log_ok "GPG backed up and verified ($secret_count secret key(s); last $GPG_ARCHIVES_KEPT archives kept)"
 }
@@ -205,9 +230,26 @@ backup_git_profile() {
         log_error "Git profile backup failed"
         return 1
     fi
-    write_manifest "$dst" "source=$GIT_PROFILE_CONF" "restore=mm restore --git-profile --apply" \
-        "note=forge credentials live in the Keychain and are deliberately not backed up"
+    if ! write_manifest "$dst" "source=$GIT_PROFILE_CONF" "restore=mm restore --git-profile --apply" \
+        "note=forge credentials live in the Keychain and are deliberately not backed up"; then
+        log_error "Git profile backup failed while writing the manifest"
+        return 1
+    fi
     log_ok "Git profile backed up and verified (forges: $(git_profile_forges | tr '\n' ' '))"
+}
+
+finish_backup() {
+    local status="$1"
+
+    if [[ -n "$GPG_TMP" ]] && ! rm -rf "$GPG_TMP"; then
+        echo "❌ Could not remove the temporary GPG export: $GPG_TMP" >&2
+        status=1
+    fi
+    if [[ -n "$GPG_PARTIAL" ]] && ! rm -f "$GPG_PARTIAL"; then
+        echo "❌ Could not remove the unfinished archive: $GPG_PARTIAL" >&2
+        status=1
+    fi
+    finish_vault_run "mm_backup.sh" "$status"
 }
 
 main() {
@@ -221,7 +263,7 @@ main() {
         exit "$parse_status"
     fi
 
-    trap 'finish_vault_run "mm_backup.sh" "$?"' EXIT
+    trap 'finish_backup "$?"' EXIT
 
     echo "── 🔐 Secrets backup ──"
     echo
