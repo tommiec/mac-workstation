@@ -27,8 +27,9 @@ GPG_FILTERS=(--exclude 'S.*' --exclude '*.lock')
 DO_SSH=0
 DO_GPG=0
 DO_GIT_PROFILE=0
-# Plain-text GPG export and unpublished archive of the running backup; the EXIT
-# trap removes both, which also covers Ctrl-C and kill.
+# GPG export and unpublished archive of the running backup. Both live inside
+# the mounted vault, so even a hard kill leaves nothing unencrypted behind; the
+# EXIT trap removes them after Ctrl-C or kill.
 GPG_TMP=""
 GPG_PARTIAL=""
 
@@ -127,7 +128,9 @@ backup_gpg() {
         return 1
     fi
 
-    GPG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/mm_gpg_backup.XXXXXX")" || return 1
+    # Leftovers of a run that was killed hard; they never left the vault.
+    rm -rf "$1"/.gpg-tmp.* "$1"/gpg-backup/archives/.partial.* || return 1
+    GPG_TMP="$(mktemp -d "$1/.gpg-tmp.XXXXXX")" || return 1
     chmod 700 "$GPG_TMP"
     write_gpg_backup "$src" "$GPG_TMP" "$1/gpg-backup" || status=1
     if ! rm -rf "$GPG_TMP"; then
