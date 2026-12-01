@@ -371,6 +371,8 @@ expect_logic 0 "empty profile changes nothing" expect_broken_profile_harmless ''
 expect_logic 0 "unreadable profile changes nothing" expect_broken_profile_harmless '[user\n  broken'
 expect_logic 0 "profile without forges changes nothing" \
     expect_broken_profile_harmless '[user]\n    name = X\n    email = x@example.com\n'
+expect_logic 0 "url-less forge beside a valid one changes nothing" \
+    expect_broken_profile_harmless '[user]\n    name = X\n    email = x@example.com\n[forge "first"]\n    url = https://first.example.com/**\n[forge "second"]\n    email = second@example.com\n'
 expect_logic 0 "forge without url changes nothing" \
     expect_broken_profile_harmless '[user]\n    name = X\n    email = x@example.com\n[forge "first"]\n    url =\n'
 echo

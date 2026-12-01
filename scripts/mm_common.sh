@@ -267,10 +267,11 @@ git_profile_identity() {
     printf '%s\n' "${value:-$(git_profile_get "user.$2")}"
 }
 
-# Prints the forge names declared in the profile, derived from the url keys.
+# Prints every forge section in the profile, from any of its keys, so a forge
+# that lost its url is caught by validation instead of silently dropped.
 git_profile_forges() {
-    git config --file "$GIT_PROFILE_CONF" --name-only --get-regexp '^forge\..*\.url$' 2>/dev/null \
-        | sed -e 's/^forge\.//' -e 's/\.url$//' | sort -u
+    git config --file "$GIT_PROFILE_CONF" --name-only --get-regexp '^forge\.' 2>/dev/null \
+        | sed -e 's/^forge\.//' -e 's/\.[^.]*$//' | sort -u
 }
 
 install_managed_git_identity() {
