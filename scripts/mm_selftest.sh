@@ -354,17 +354,25 @@ expect_foreign_include_kept() (
 )
 expect_logic 0 "a foreign include on the same condition stays" expect_foreign_include_kept
 
-# An incomplete profile must fail without tearing down the working setup.
-expect_incomplete_profile_harmless() (
+# A broken profile must fail without tearing down the working setup.
+# Usage: expect_broken_profile_harmless <profile content>
+expect_broken_profile_harmless() (
     local before
     before="$(git config --global --get-regexp '^includeif' | sort)"
-    GIT_PROFILE_CONF="$WORK_DIR/incomplete.conf"
-    git config --file "$GIT_PROFILE_CONF" forge.first.url "https://first.example.com/**"
+    GIT_PROFILE_CONF="$WORK_DIR/broken.conf"
+    printf '%b' "$1" > "$GIT_PROFILE_CONF"
     ! install_managed_git_identity >/dev/null 2>&1 \
         && [[ "$(git config --global --get-regexp '^includeif' | sort)" == "$before" ]] \
         && [[ -f "$LOCAL_GIT_IDENTITY_PREFIX-first" ]]
 )
-expect_logic 0 "an incomplete profile changes nothing" expect_incomplete_profile_harmless
+expect_logic 0 "profile without email changes nothing" \
+    expect_broken_profile_harmless '[forge "first"]\n    url = https://first.example.com/**\n'
+expect_logic 0 "empty profile changes nothing" expect_broken_profile_harmless ''
+expect_logic 0 "unreadable profile changes nothing" expect_broken_profile_harmless '[user\n  broken'
+expect_logic 0 "profile without forges changes nothing" \
+    expect_broken_profile_harmless '[user]\n    name = X\n    email = x@example.com\n'
+expect_logic 0 "forge without url changes nothing" \
+    expect_broken_profile_harmless '[user]\n    name = X\n    email = x@example.com\n[forge "first"]\n    url =\n'
 echo
 
 # ── Forge-independent tests ─────────────────────────────

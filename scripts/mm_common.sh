@@ -290,13 +290,23 @@ install_managed_git_identity() {
 
     chmod 600 "$GIT_PROFILE_CONF" 2>/dev/null || true
 
-    # Validate before changing anything: an incomplete profile must leave the
-    # working configuration intact.
+    # Validate before changing anything: an unreadable, empty or incomplete
+    # profile is a broken restore, not an instruction to drop every forge, and
+    # must leave the working configuration intact.
+    if ! git config --file "$GIT_PROFILE_CONF" --list >/dev/null 2>&1; then
+        echo "Git profile cannot be read: $GIT_PROFILE_CONF" >&2
+        return 1
+    fi
     forges="$(git_profile_forges)"
+    if [[ -z "$forges" ]]; then
+        echo "Git profile declares no forge: $GIT_PROFILE_CONF" >&2
+        return 1
+    fi
     while IFS= read -r forge; do
-        [[ -n "$forge" ]] || continue
-        if [[ -z "$(git_profile_identity "$forge" name)" || -z "$(git_profile_identity "$forge" email)" ]]; then
-            echo "Git profile has no identity for forge '$forge'" >&2
+        if [[ -z "$(git config --file "$GIT_PROFILE_CONF" --get-all "forge.$forge.url" | grep .)" \
+            || -z "$(git_profile_identity "$forge" name)" \
+            || -z "$(git_profile_identity "$forge" email)" ]]; then
+            echo "Git profile has no url or identity for forge '$forge'" >&2
             return 1
         fi
     done <<< "$forges"
