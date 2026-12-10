@@ -188,3 +188,18 @@ AI was used extensively to design and write the shell scripts, analyze errors,
 suggest improvements and help structure the documentation. I defined the
 requirements, reviewed the changes, tested the resulting workflows and remain
 responsible for the project and its maintenance.
+## Local MySQL for development
+
+With Docker Desktop running, open a terminal in the repository:
+
+```sh
+cd mysql
+# First setup only. Keep this file when restarting the database.
+(umask 077; set -C; printf 'MYSQL_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env)
+docker compose up -d
+```
+
+In MySQL Workbench choose **Standard TCP/IP**, host `127.0.0.1`, port `3306`,
+user `root` and schema `dev`. The password is in `mysql/.env`.
+Use `docker compose stop` to stop MySQL. The named volume retains your data;
+`docker compose down -v` deletes it.

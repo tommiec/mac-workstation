@@ -3,6 +3,7 @@
 
 # Logs
 *.log
+/mysql/.env
 
 # Runtime
 Library/Logs/mac_manager/
