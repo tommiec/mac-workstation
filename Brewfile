@@ -54,7 +54,7 @@ cask "utm"
 
 # ── Casks: Data / modeling ──────────────────────────────
 cask "mysqlworkbench"
-cask "visual-paradigm"
+# visual-paradigm: install manually while Homebrew has disabled the cask.
 
 # ── CLI: Development ────────────────────────────────────
 brew "git"
