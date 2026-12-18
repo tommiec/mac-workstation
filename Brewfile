@@ -30,7 +30,9 @@ cask "whatsapp"
 
 # ── Casks: Productivity ─────────────────────────────────
 # Managed as separate casks; do not add microsoft-office alongside them.
+cask "markdown-preview"
 cask "microsoft-excel"
+cask "microsoft-powerpoint"
 cask "microsoft-word"
 
 # ── Casks: Security / networking ────────────────────────
@@ -41,6 +43,7 @@ cask "gpg-suite"
 cask "malwarebytes"
 cask "raspberry-pi-imager"
 cask "wireshark-app"
+cask "yubico-authenticator"
 
 # ── Casks: System utilities ─────────────────────────────
 cask "appcleaner"
@@ -51,7 +54,7 @@ cask "utm"
 
 # ── Casks: Data / modeling ──────────────────────────────
 cask "mysqlworkbench"
-# visual-paradigm: disabled until the upstream download checksum is stable.
+cask "visual-paradigm"
 
 # ── CLI: Development ────────────────────────────────────
 brew "git"
