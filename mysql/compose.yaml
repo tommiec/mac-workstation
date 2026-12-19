@@ -2,6 +2,7 @@ name: workstation-mysql
 services:
   db:
     image: mysql:8.4
+    restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in mysql/.env}
       MYSQL_DATABASE: dev

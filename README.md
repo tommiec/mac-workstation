@@ -201,5 +201,7 @@ docker compose up -d
 
 In MySQL Workbench choose **Standard TCP/IP**, host `127.0.0.1`, port `3306`,
 user `root` and schema `dev`. The password is in `mysql/.env`.
+MySQL restarts with Docker Desktop unless manually stopped. To start both at
+login, enable Docker Desktop as a macOS login item.
 Use `docker compose stop` to stop MySQL. The named volume retains your data;
 `docker compose down -v` deletes it.
