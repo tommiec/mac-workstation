@@ -144,7 +144,7 @@ fi
 
 OLD_LOG_COUNT=$(
     /usr/bin/find "$LOG_DIR" \
-        -type f \( -name 'auto_*.log' -o -name 'maintain_*.log' \) \
+        -type f \( -name 'auto_*.log' -o -name 'maintain_*.log' -o -name 'install_*.log' \) \
         -mtime "+$LOG_RETENTION_DAYS" \
         -print -delete 2>/dev/null \
     | /usr/bin/wc -l \

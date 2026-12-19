@@ -81,7 +81,9 @@ chmod +x "$MM_PATH"
 
 source "$SCRIPT_DIR/mm_common.sh"
 mkdir -p "$LOG_DIR"
-trap 'record_script_result "mm_install.sh" "$?"' EXIT
+RUN_LOG="$LOG_DIR/install_$(date '+%Y-%m-%d_%H-%M-%S').log"
+exec > >(tee -a "$RUN_LOG") 2>&1
+trap 'record_script_result "mm_install.sh" "$?" "$RUN_LOG"' EXIT
 
 echo
 echo "── 🍺 Homebrew ───────────────────────────────────"
