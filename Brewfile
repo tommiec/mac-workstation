@@ -58,6 +58,7 @@ cask "mysqlworkbench"
 
 # ── CLI: Development ────────────────────────────────────
 brew "git"
+brew "node"
 brew "shellcheck"
 
 # ── CLI: Python / AI ────────────────────────────────────
