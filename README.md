@@ -34,7 +34,7 @@ installer-managed setup such as the `Brewfile`, LaunchAgents or `mm` wrapper.
 
 | Command | Purpose |
 |---|---|
-| `mm maintain` | Interactive Homebrew, macOS, backup and cleanup maintenance |
+| `mm maintain` | Check Homebrew and macOS updates and offer a backup |
 | `mm backup` | Back up SSH, GPG and Git identity in one vault session |
 | `mm restore` | Preview a restore; add `--apply` to write changes |
 | `mm doctor` | Audit the installed setup and report drift |
@@ -60,16 +60,16 @@ backup vault and an optional Downloads shortcut.
 
 ## Maintenance and diagnostics
 
-`mm maintain` refreshes Homebrew, reports packages outside the `Brewfile`,
-offers optional cask upgrades, detects macOS updates, offers `mm backup`, and can
-clear QuickTime's recent document history. Formulae are upgraded by the weekly
+`mm maintain` refreshes Homebrew, offers optional cask upgrades, checks for
+macOS updates and offers `mm backup`. Formulae are upgraded by the weekly
 `mm auto` run. macOS updates are opened in System Settings so authentication
 never passes through the terminal.
 
 `mm doctor` is read-only. It checks installation drift, Homebrew, Ollama, Git,
 SSH hygiene and recent script results, and prints only deviations plus a
-summary; `mm doctor --verbose` lists every check. `mm selftest` complements it by
-proving that safety checks reject invalid states.
+summary. `mm doctor --verbose` lists every check and the apps without a
+recognised cask. `mm selftest` complements it by proving that safety checks
+reject invalid states.
 
 ## Ollama
 

@@ -36,7 +36,7 @@ cask "microsoft-powerpoint"
 cask "microsoft-word"
 
 # ── Casks: Security / networking ────────────────────────
-cask "balenaetcher"
+cask "etcher"
 cask "burp-suite"
 cask "cyberduck"
 cask "gpg-suite"

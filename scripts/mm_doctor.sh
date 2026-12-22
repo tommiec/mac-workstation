@@ -319,12 +319,19 @@ if command -v brew >/dev/null 2>&1; then
     fi
 
     if [[ -f "$BREWFILE" ]]; then
-        MISSING_PACKAGES="$(list_missing_brewfile_packages)"
-        if [[ -z "$MISSING_PACKAGES" ]]; then
+        if BUNDLE_CHECK="$(brew bundle check --file "$BREWFILE" --no-upgrade --verbose 2>&1)"; then
             check_ok "All Brewfile packages installed"
-        else
+        elif grep -q '^→' <<< "$BUNDLE_CHECK"; then
             check_warn "Brewfile packages not installed — run 'mm install':"
-            echo "$MISSING_PACKAGES" | sed 's/^/      /'
+            sed -n 's/^→ /      /p' <<< "$BUNDLE_CHECK"
+        else
+            check_warn "Brewfile check failed:"
+            sed 's/^/      /' <<< "$BUNDLE_CHECK"
+        fi
+
+        if [[ "$VERBOSE" -eq 1 ]]; then
+            echo "Apps without a recognised Homebrew cask (best effort):"
+            list_unmanaged_apps
         fi
 
         UNMANAGED="$(list_unmanaged_packages)"

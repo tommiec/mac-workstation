@@ -13,7 +13,6 @@
 #   - Optionally upgrades outdated Homebrew casks
 #   - Detects macOS updates and can open Software Update in System Settings
 #   - Optionally backs up SSH, GPG and the git profile in one vault session
-#   - Optionally clears QuickTime recent documents history
 #
 # Homebrew may ask for your password when a cask upgrade needs it.
 # =========================================================
@@ -56,28 +55,6 @@ fi
 # ── Homebrew cask upgrades ───────────
 
 run_step "brew update" brew update
-
-# Visibility on drift, so keep/uninstall/promote-to-Brewfile stays a
-# deliberate choice: brew packages outside the Brewfile, plus apps in
-# /Applications that did not come in through Homebrew at all.
-UNMANAGED="$(list_unmanaged_packages)"
-if [[ -z "$UNMANAGED" ]]; then
-    log_ok "No packages installed outside the Brewfile"
-else
-    UNMANAGED_COUNT="$(printf '%s\n' "$UNMANAGED" \
-        | awk '!/^Would uninstall (formulae|casks):/ && NF { count++ } END { print count + 0 }')"
-    log_warn "$UNMANAGED_COUNT package(s) installed outside the Brewfile"
-    echo "$UNMANAGED" | sed 's/^/      /'
-fi
-
-UNMANAGED_APPS="$(list_unmanaged_apps)"
-if [[ -z "$UNMANAGED_APPS" ]]; then
-    log_ok "All apps in /Applications are Homebrew-managed"
-else
-    UNMANAGED_APP_COUNT="$(printf '%s\n' "$UNMANAGED_APPS" | awk 'NF { count++ } END { print count + 0 }')"
-    log_warn "$UNMANAGED_APP_COUNT app(s) in /Applications not managed by Homebrew"
-    echo "$UNMANAGED_APPS" | sed 's/^/      /'
-fi
 
 OUTDATED_STATUS=0
 OUTDATED_CASKS_RAW="$(brew outdated --cask --quiet)" || OUTDATED_STATUS=$?
@@ -174,74 +151,6 @@ if [[ "$confirm_backup" =~ ^[Yy]$ ]]; then
     fi
 else
     log_info "Secrets backup skipped"
-fi
-
-clear_quicktime_history() {
-    local recents_dir="$HOME/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments"
-    local quicktime_running=""
-    local deleted_files=0
-    local deleted_prefs=0
-    local failed=0
-    local file=""
-    local key=""
-
-    quicktime_running="$(osascript -e 'application id "com.apple.QuickTimePlayerX" is running' 2>/dev/null || true)"
-    if [[ "$quicktime_running" == "true" ]]; then
-        if osascript -e 'tell application id "com.apple.QuickTimePlayerX" to quit' >/dev/null 2>&1; then
-            sleep 1
-        else
-            echo "   Could not quit QuickTime Player before clearing history"
-            failed=1
-        fi
-    fi
-
-    if [[ -d "$recents_dir" ]]; then
-        while IFS= read -r -d '' file; do
-            if rm -f "$file"; then
-                (( deleted_files++ )) || true
-            else
-                echo "   Could not remove QuickTime recent document file: $file"
-                failed=1
-            fi
-        done < <(find "$recents_dir" -maxdepth 1 -type f -name 'com.apple.quicktimeplayerx.sfl*' -print0 2>/dev/null)
-    fi
-
-    for key in NSRecentDocumentRecords MGPlayableDocumentHistory; do
-        if defaults read com.apple.QuickTimePlayerX "$key" >/dev/null 2>&1; then
-            if defaults delete com.apple.QuickTimePlayerX "$key" >/dev/null 2>&1; then
-                (( deleted_prefs++ )) || true
-            else
-                echo "   Could not delete QuickTime preference key: $key"
-                failed=1
-            fi
-        fi
-    done
-
-    if ! launchctl kickstart -k "gui/$(id -u)/com.apple.sharedfilelistd" >/dev/null 2>&1; then
-        log_info "sharedfilelistd restart skipped; recents may refresh after logout/login"
-    fi
-
-    if [[ "$failed" -ne 0 ]]; then
-        log_error "QuickTime history cleanup incomplete"
-        return 1
-    fi
-
-    if [[ "$deleted_files" -eq 0 && "$deleted_prefs" -eq 0 ]]; then
-        log_ok "QuickTime history already clear"
-    else
-        log_ok "QuickTime history cleared ($deleted_files file(s), $deleted_prefs preference key(s))"
-    fi
-}
-
-# ── QuickTime history ────────────────
-echo
-echo "── 🎬 QuickTime history ──────────────────────────"
-
-read -r -p "   Clear QuickTime recent documents? (y/N): " confirm_qt
-if [[ "$confirm_qt" =~ ^[Yy]$ ]]; then
-    clear_quicktime_history
-else
-    log_info "QuickTime history skipped"
 fi
 
 notify_user "Mac Manager completed" "Maintenance run finished."
