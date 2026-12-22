@@ -90,6 +90,7 @@ AUTO_MINUTE=0
 STEP_OK=0
 STEP_WARN=0
 STEP_FAILED=0
+STEP_ERRORS=0
 SUMMARY=()
 
 log_ok() {
@@ -109,7 +110,9 @@ log_info() {
 }
 
 log_error() {
-    log_warn "$*"
+    echo "   ❌ $*"
+    SUMMARY+=("❌ $*")
+    STEP_ERRORS=$((STEP_ERRORS + 1))
     STEP_FAILED=1
 }
 
@@ -164,7 +167,7 @@ summary_print() {
         printf '%s\n' "${SUMMARY[@]}"
     fi
     echo ""
-    echo "   Result: $STEP_OK OK / $STEP_WARN warning(s)"
+    echo "   Result: $STEP_OK OK / $STEP_WARN warning(s) / $STEP_ERRORS failed"
 }
 
 notify_user() {
