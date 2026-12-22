@@ -144,21 +144,26 @@ expect_ssh_roundtrip() (
     VAULT_MOUNT_POINT="$WORK_DIR/ssh vault"
     local dst="$VAULT_MOUNT_POINT/ssh-backup"
     mkdir -p "$SSH_TARGET" || return 1
-    printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'fixture' > "$SSH_TARGET/custom"
+    printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'fixture' \
+        '-----END OPENSSH PRIVATE KEY-----' > "$SSH_TARGET/custom"
     cp "$SSH_TARGET/custom" "$SSH_TARGET/second"
     run_section backup_ssh "$dst" || return 1
     mv "$SSH_TARGET/custom" "$WORK_DIR/original" || return 1
     rm "$SSH_TARGET/second"
     if run_section backup_ssh "$dst"; then return 1; fi
     echo fresh > "$SSH_TARGET/known_hosts"
+    head -2 "$WORK_DIR/original" > "$SSH_TARGET/custom"
+    sed 's/fixture//' "$WORK_DIR/original" > "$SSH_TARGET/no-content"
+    sed 's/END OPENSSH/END RSA/' "$WORK_DIR/original" > "$SSH_TARGET/mixed-types"
     if run_section backup_ssh "$dst"; then return 1; fi
+    [[ "${SUMMARY[*]}" == *"no intact private key left"* ]] || return 1
     DRY_RUN=0
     restore_ssh || return 1
     cmp "$WORK_DIR/original" "$SSH_TARGET/custom" || return 1
     echo new > "$SSH_TARGET/config"
     rm "$SSH_TARGET/second"
     run_section backup_ssh "$dst" || return 1
-    [[ "${SUMMARY[*]}" == *"gone since the last backup: second "* ]] || return 1
+    [[ "${SUMMARY[*]}" == *"since the last backup: second "* ]] || return 1
     cmp "$WORK_DIR/original" "$dst.previous/.ssh/custom" || return 1
     mv "$dst" "$WORK_DIR/interrupted" && [[ "$(backup_source "$dst")" == "$dst.previous" ]]
 ) > /dev/null
@@ -201,6 +206,8 @@ expect_gpg_roundtrip() (
     run_section backup_gpg "$dst" || return 1
     secret=no
     if run_section backup_gpg "$dst"; then return 1; fi
+    # A second run within the same second also fails, on the archive name.
+    [[ "${SUMMARY[*]}" == *"secret keys are gone"* ]] || return 1
     [[ -s "$dst/portable/secret-keys.asc" ]] || return 1
     GPG_TARGET="$WORK_DIR/restored-keyring"
     DRY_RUN=0

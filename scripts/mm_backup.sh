@@ -114,10 +114,18 @@ run_section() {
     return 1
 }
 
-# Prints the private key files below <dir>, relative to it.
+# Prints the private key files below <dir>, relative to it. A key needs content
+# and an end marker of the same type, so a truncated or empty one counts as
+# missing. Structure only: no passphrase is needed.
 ssh_private_keys() (
     cd "$1" && LC_ALL=C find . -type f -exec awk '
-        FNR == 1 && /^-----BEGIN ((OPENSSH|RSA|EC|DSA|ENCRYPTED) )?PRIVATE KEY-----/ { print FILENAME }
+        FNR == 1 {
+            key = /^-----BEGIN ((OPENSSH|RSA|EC|DSA|ENCRYPTED) )?PRIVATE KEY-----/
+            end = $0; sub(/BEGIN/, "END", end); content = 0
+            next
+        }
+        key && $0 == end { if (content) print FILENAME; key = 0 }
+        key && NF { content = 1 }
     ' {} +
 )
 
@@ -159,13 +167,13 @@ backup_ssh() {
         old_keys="$(ssh_private_keys "$old")" || return 1
         keys="$(ssh_private_keys "$dst/.ssh")" || return 1
         if [[ -n "$old_keys" && -z "$keys" ]]; then
-            log_error "SSH backup refused: all private keys are gone; restore first with 'mm restore --ssh --apply'"
+            log_error "SSH backup refused: no intact private key left; restore first with 'mm restore --ssh --apply'"
             log_info "Removed them on purpose? Delete ssh-backup and ssh-backup.previous from the vault"
             return 1
         fi
         missing="$(grep -vxF -e "$keys" <<< "$old_keys" | sed 's|^\./||' | paste -sd ' ' -)"
         if [[ -n "$missing" ]]; then
-            log_warn "SSH key(s) gone since the last backup: $missing — only ssh-backup.previous still has them, until the next backup"
+            log_warn "SSH key(s) gone or damaged since the last backup: $missing — only ssh-backup.previous still has them, until the next backup"
         fi
     fi
     if ! write_manifest "$dst" "source=$src" "excluded=agent/, *.sock, control-*, .DS_Store"; then
