@@ -20,8 +20,9 @@ git clone https://github.com/tommiec/mac-workstation.git ~/Repositories/dev/mac-
 bash ~/Repositories/dev/mac-workstation/scripts/mm_install.sh --skip-models
 ```
 
-A missing Git profile warning is expected: the profile is restored in step 4.
-Until then, Git deliberately refuses commits.
+Run `mm install` later to download the Ollama models. A missing Git profile
+warning is expected: the profile is restored in step 4. Until then, Git
+deliberately refuses commits.
 
 For an urgent SSH-only restore, skip the full install:
 
@@ -64,9 +65,7 @@ authentication again.
 
 ### If the last GPG backup failed
 
-`gpg-backup/latest` is updated in place, so an interrupted or failed backup can
-leave it with files from two runs. Run `mm backup` again, or restore GPG from
-the newest usable archive instead:
+If `latest` is damaged, preview and restore the newest usable GPG archive.
 
 ```bash
 mm restore --gpg --from-archive

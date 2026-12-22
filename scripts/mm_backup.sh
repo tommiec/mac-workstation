@@ -27,11 +27,8 @@ GPG_FILTERS=(--exclude 'S.*' --exclude '*.lock')
 DO_SSH=0
 DO_GPG=0
 DO_GIT_PROFILE=0
-# GPG export and unpublished archive of the running backup. Both live inside
-# the mounted vault, so even a hard kill leaves nothing unencrypted behind; the
-# EXIT trap removes them after Ctrl-C or kill. A run only ever removes its own
-# files, so a hard kill's leftovers stay in the vault until deleted by hand.
-GPG_TMP=""
+# Only unpublished data lives here, always inside the encrypted vault.
+STAGE=""
 GPG_PARTIAL=""
 
 usage() {
@@ -84,10 +81,57 @@ count_files() {
     find "$1" -type f 2>/dev/null | wc -l | tr -d ' '
 }
 
-# Each section takes the mounted vault as $1 and owns one folder in it.
+# Stage on the same volume. Keep the last complete directory until the
+# next successful rotation, including after an interrupted rename.
+publish_backup() {
+    local dst="$1" previous="$1.previous"
+    if [[ -d "$dst" ]]; then
+        rm -rf "$previous" || return 1
+        mv "$dst" "$previous" || return 1
+    fi
+    if ! mv "$STAGE" "$dst"; then
+        if [[ -d "$previous" ]]; then
+            mv "$previous" "$dst" || return 1
+        fi
+        return 1
+    fi
+    STAGE=""
+}
+
+run_section() {
+    local writer="$1" dst="$2" errors="$STEP_ERRORS"
+    if mkdir -p "$(dirname "$dst")" \
+        && STAGE="$(mktemp -d "$dst.tmp.XXXXXX")" \
+        && "$writer" "$STAGE" "$(backup_source "$dst")" \
+        && publish_backup "$dst"; then
+        return 0
+    fi
+    [[ "$errors" != "$STEP_ERRORS" ]] || log_error "Backup failed: $dst"
+    if [[ -n "$STAGE" ]]; then
+        rm -rf "$STAGE" || log_error "Could not remove temporary backup: $STAGE"
+        STAGE=""
+    fi
+    return 1
+}
+
+# Prints the private key files below <dir>, relative to it.
+ssh_private_keys() (
+    cd "$1" && LC_ALL=C find . -type f -exec awk '
+        FNR == 1 && /^-----BEGIN ((OPENSSH|RSA|EC|DSA|ENCRYPTED) )?PRIVATE KEY-----/ { print FILENAME }
+    ' {} +
+)
+
+# Leftovers of a run that was killed hard. Only call this while holding the
+# vault lock: it guarantees that no other run is still using them.
+remove_stale_work() {
+    local vault="${1:?}"
+    rm -rf "$vault"/ssh-backup.tmp.* "$vault"/gpg-backup/latest.tmp.* \
+        "$vault"/git-profile.tmp.* "$vault"/gpg-backup/archives/.partial.* \
+        "$vault"/.gpg-tmp.* "$vault"/.gpg-restore.*
+}
 
 backup_ssh() {
-    local src="$HOME/.ssh" dst="$1/ssh-backup"
+    local src="$HOME/.ssh" dst="$1" old="$2/.ssh" keys old_keys missing
 
     echo
     echo "── 🔐 SSH ────────────────────────────────────────"
@@ -98,7 +142,7 @@ backup_ssh() {
     fi
 
     # pem-archive/ is manual storage: created here, never synced or restored.
-    mkdir -p "$dst" "$1/pem-archive" || return 1
+    mkdir -p "$VAULT_MOUNT_POINT/pem-archive" || return 1
     if ! rsync -a --delete "${SSH_FILTERS[@]}" "$src/" "$dst/.ssh/"; then
         log_error "SSH backup failed while copying"
         return 1
@@ -107,15 +151,31 @@ backup_ssh() {
         log_error "SSH backup verification failed"
         return 1
     fi
+    if [[ "$(count_files "$dst/.ssh")" -eq 0 ]]; then
+        log_error "SSH backup refused: nothing to back up in $src; restore first with 'mm restore --ssh --apply'"
+        return 1
+    fi
+    if [[ -d "$old" ]]; then
+        old_keys="$(ssh_private_keys "$old")" || return 1
+        keys="$(ssh_private_keys "$dst/.ssh")" || return 1
+        if [[ -n "$old_keys" && -z "$keys" ]]; then
+            log_error "SSH backup refused: all private keys are gone; restore first with 'mm restore --ssh --apply'"
+            log_info "Removed them on purpose? Delete ssh-backup and ssh-backup.previous from the vault"
+            return 1
+        fi
+        missing="$(grep -vxF -e "$keys" <<< "$old_keys" | sed 's|^\./||' | paste -sd ' ' -)"
+        if [[ -n "$missing" ]]; then
+            log_warn "SSH key(s) gone since the last backup: $missing — only ssh-backup.previous still has them, until the next backup"
+        fi
+    fi
     if ! write_manifest "$dst" "source=$src" "excluded=agent/, *.sock, control-*, .DS_Store"; then
         log_error "SSH backup failed while writing the manifest"
         return 1
     fi
-    log_ok "SSH backed up and verified ($(count_files "$dst/.ssh") files)"
 }
 
 backup_gpg() {
-    local src="${GNUPGHOME:-$HOME/.gnupg}" status=0
+    local src="${GNUPGHOME:-$HOME/.gnupg}" tmp="$1" old="$2" dst="$VAULT_MOUNT_POINT/gpg-backup"
 
     echo
     echo "── 🔏 GPG ────────────────────────────────────────"
@@ -129,29 +189,10 @@ backup_gpg() {
         return 1
     fi
 
-    GPG_TMP="$(mktemp -d "$1/.gpg-tmp.XXXXXX")" || return 1
-    chmod 700 "$GPG_TMP"
-    write_gpg_backup "$src" "$GPG_TMP" "$1/gpg-backup" || status=1
-    if ! rm -rf "$GPG_TMP"; then
-        log_error "Could not remove the temporary GPG export: $GPG_TMP"
-        return 1
-    fi
-    GPG_TMP=""
-    return "$status"
-}
-
-# Builds the snapshot in <tmp>, then writes it to <dst>/latest plus a
-# timestamped archive. Three checks, each with its own purpose: the snapshot
-# matches the source, latest matches the snapshot, and the archive extracts to
-# the snapshot. The archive is written under a temporary name and only renamed
-# once verified, so a failed run never counts as a restore point; only then are
-# archives beyond GPG_ARCHIVES_KEPT pruned.
-write_gpg_backup() {
-    local src="$1" tmp="$2" dst="$3"
     local archive secret_count
 
     archive="$dst/archives/gpg-backup-$(date '+%Y-%m-%d_%H-%M-%S').tar.gz"
-    mkdir -p "$tmp/portable" "$tmp/full-gnupg/.gnupg" "$dst/latest" "$dst/archives" || return 1
+    mkdir -p "$tmp/portable" "$tmp/full-gnupg/.gnupg" "$dst/archives" || return 1
 
     # A running agent can hold keyring files open while they are copied.
     gpgconf --kill all >/dev/null 2>&1 || true
@@ -172,6 +213,12 @@ write_gpg_backup() {
         : > "$tmp/portable/secret-keys.asc"
     fi
 
+    if [[ ! -s "$tmp/portable/secret-keys.asc" && \
+        ( "$secret_count" -gt 0 || -s "$old/portable/secret-keys.asc" ) ]]; then
+        log_error "GPG backup refused: secret keys are gone; restore first with 'mm restore --gpg --apply'"
+        return 1
+    fi
+
     if ! rsync -rltpgo --delete "${GPG_FILTERS[@]}" "$src/" "$tmp/full-gnupg/.gnupg/" \
         || ! verify_backup "$src" "$tmp/full-gnupg/.gnupg" "${GPG_FILTERS[@]}"; then
         log_error "GPG backup failed: snapshot does not match $src"
@@ -184,11 +231,6 @@ write_gpg_backup() {
         return 1
     fi
 
-    if ! rsync -a --delete "$tmp/" "$dst/latest/" || ! verify_backup "$tmp" "$dst/latest"; then
-        log_error "GPG backup failed: latest does not match the snapshot"
-        return 1
-    fi
-
     if [[ -e "$archive" ]]; then
         log_error "GPG backup failed: $archive already exists"
         return 1
@@ -197,7 +239,8 @@ write_gpg_backup() {
     GPG_PARTIAL="$(mktemp "$dst/archives/.partial.XXXXXX")" || return 1
     if ! tar -czf "$GPG_PARTIAL" -C "$tmp" portable full-gnupg manifest.txt \
         || ! tar -xzf "$GPG_PARTIAL" -C "$tmp/.verify" \
-        || ! verify_backup "$tmp" "$tmp/.verify" --exclude '.verify/' \
+        || ! verify_backup "$tmp" "$tmp/.verify" --exclude '/.verify/' \
+        || ! rm -rf "$tmp/.verify" \
         || ! mv "$GPG_PARTIAL" "$archive"; then
         log_error "GPG backup failed: archive does not match the snapshot"
         return 1
@@ -210,12 +253,10 @@ write_gpg_backup() {
         log_error "GPG backup written, but removing old archives failed"
         return 1
     fi
-
-    log_ok "GPG backed up and verified ($secret_count secret key(s); last $GPG_ARCHIVES_KEPT archives kept)"
 }
 
 backup_git_profile() {
-    local dst="$1/git-profile"
+    local dst="$1"
 
     echo
     echo "── 🪪  Git profile ────────────────────────────────"
@@ -225,9 +266,9 @@ backup_git_profile() {
         return 1
     fi
 
-    mkdir -p "$dst" || return 1
     if ! cp "$GIT_PROFILE_CONF" "$dst/git-profile.conf" \
         || ! chmod 600 "$dst/git-profile.conf" \
+        || ! validate_git_profile "$dst/git-profile.conf" \
         || ! verify_backup "$GIT_PROFILE_CONF" "$dst/git-profile.conf"; then
         log_error "Git profile backup failed"
         return 1
@@ -237,14 +278,13 @@ backup_git_profile() {
         log_error "Git profile backup failed while writing the manifest"
         return 1
     fi
-    log_ok "Git profile backed up and verified (forges: $(git_profile_forges | tr '\n' ' '))"
 }
 
 finish_backup() {
     local status="$1"
 
-    if [[ -n "$GPG_TMP" ]] && ! rm -rf "$GPG_TMP"; then
-        echo "❌ Could not remove the temporary GPG export: $GPG_TMP" >&2
+    if [[ -n "$STAGE" ]] && ! rm -rf "$STAGE"; then
+        echo "❌ Could not remove the temporary backup: $STAGE" >&2
         status=1
     fi
     if [[ -n "$GPG_PARTIAL" ]] && ! rm -f "$GPG_PARTIAL"; then
@@ -255,7 +295,7 @@ finish_backup() {
 }
 
 main() {
-    local parse_status failed=0
+    local parse_status
 
     parse_backup_options "$@"
     parse_status=$?
@@ -265,6 +305,7 @@ main() {
         exit "$parse_status"
     fi
 
+    lock_vault || exit 1
     trap 'finish_backup "$?"' EXIT
 
     echo "── 🔐 Secrets backup ──"
@@ -279,22 +320,32 @@ main() {
         echo "❌ Could not mount the vault"
         exit 1
     fi
+    if ! remove_stale_work "$VAULT_MOUNT_POINT"; then
+        echo "❌ Could not remove leftovers of an earlier run from the vault"
+        exit 1
+    fi
 
     if [[ "$DO_SSH" -eq 1 ]]; then
-        backup_ssh "$VAULT_MOUNT_POINT" || failed=1
+        if run_section backup_ssh "$VAULT_MOUNT_POINT/ssh-backup"; then
+            log_ok "SSH backed up and verified ($(count_files "$VAULT_MOUNT_POINT/ssh-backup/.ssh") files)"
+        fi
     fi
     if [[ "$DO_GPG" -eq 1 ]]; then
-        backup_gpg "$VAULT_MOUNT_POINT" || failed=1
+        if run_section backup_gpg "$VAULT_MOUNT_POINT/gpg-backup/latest"; then
+            log_ok "GPG snapshot and archive verified ($(sed -n 's/^secret_key_count=//p' "$VAULT_MOUNT_POINT/gpg-backup/latest/manifest.txt") secret key(s))"
+        fi
     fi
     if [[ "$DO_GIT_PROFILE" -eq 1 ]]; then
-        backup_git_profile "$VAULT_MOUNT_POINT" || failed=1
+        if run_section backup_git_profile "$VAULT_MOUNT_POINT/git-profile"; then
+            log_ok "Git profile backed up and verified (forges: $(git_profile_forges | tr '\n' ' '))"
+        fi
     fi
 
     summary_print
     if [[ "$VAULT_MOUNTED_BY_SCRIPT" -eq 1 ]]; then
         echo "   The vault will now be ejected. Let iCloud Drive finish syncing it."
     fi
-    exit "$failed"
+    exit "$STEP_FAILED"
 }
 
 # Only run when executed: mm_selftest.sh sources this file for the parser.

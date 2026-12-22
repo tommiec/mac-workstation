@@ -134,10 +134,85 @@ expect_icloud_downloads_link() (
         && [[ "$(readlink "$ICLOUD_DOWNLOADS_LINK")" == "$ICLOUD_DOWNLOADS_DIR" ]]
 )
 
+expect_vault_lock() (
+    LOG_DIR="$WORK_DIR/lock"
+    (lock_vault && ! (lock_vault) 2>/dev/null) && lock_vault
+)
+
+expect_ssh_roundtrip() (
+    source "$SCRIPTS_DIR/mm_restore.sh"
+    VAULT_MOUNT_POINT="$WORK_DIR/ssh vault"
+    local dst="$VAULT_MOUNT_POINT/ssh-backup"
+    mkdir -p "$SSH_TARGET" || return 1
+    printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'fixture' > "$SSH_TARGET/custom"
+    cp "$SSH_TARGET/custom" "$SSH_TARGET/second"
+    run_section backup_ssh "$dst" || return 1
+    mv "$SSH_TARGET/custom" "$WORK_DIR/original" || return 1
+    rm "$SSH_TARGET/second"
+    if run_section backup_ssh "$dst"; then return 1; fi
+    echo fresh > "$SSH_TARGET/known_hosts"
+    if run_section backup_ssh "$dst"; then return 1; fi
+    DRY_RUN=0
+    restore_ssh || return 1
+    cmp "$WORK_DIR/original" "$SSH_TARGET/custom" || return 1
+    echo new > "$SSH_TARGET/config"
+    rm "$SSH_TARGET/second"
+    run_section backup_ssh "$dst" || return 1
+    [[ "${SUMMARY[*]}" == *"gone since the last backup: second "* ]] || return 1
+    cmp "$WORK_DIR/original" "$dst.previous/.ssh/custom" || return 1
+    mv "$dst" "$WORK_DIR/interrupted" && [[ "$(backup_source "$dst")" == "$dst.previous" ]]
+) > /dev/null
+
+# A killed run leaves work behind; published backups must stay.
+expect_stale_work_removed() (
+    local vault="$WORK_DIR/stale vault"
+    mkdir -p "$vault/ssh-backup" "$vault/ssh-backup.previous" "$vault/ssh-backup.tmp.x" \
+        "$vault/gpg-backup/archives" "$vault/gpg-backup/latest.tmp.x" || return 1
+    touch "$vault/gpg-backup/archives/.partial.x" "$vault/gpg-backup/archives/gpg-backup-1.tar.gz"
+    remove_stale_work "$vault" || return 1
+    [[ -z "$(find "$vault" -name '*.tmp.*' -o -name '.partial.*')" ]] \
+        && [[ -d "$vault/ssh-backup" && -d "$vault/ssh-backup.previous" ]] \
+        && [[ -f "$vault/gpg-backup/archives/gpg-backup-1.tar.gz" ]]
+)
+
+expect_profile_guard() (
+    local dst="$WORK_DIR/profile-backup"
+    run_section backup_git_profile "$dst" || return 1
+    GIT_PROFILE_CONF="$WORK_DIR/empty-profile"
+    : > "$GIT_PROFILE_CONF"
+    ! run_section backup_git_profile "$dst" 2>/dev/null && [[ -s "$dst/git-profile.conf" ]]
+) > /dev/null
+
+expect_gpg_roundtrip() (
+    source "$SCRIPTS_DIR/mm_restore.sh"
+    VAULT_MOUNT_POINT="$WORK_DIR/gpg vault"
+    local dst="$VAULT_MOUNT_POINT/gpg-backup/latest"
+    local GNUPGHOME="$WORK_DIR/keyring" secret=yes
+    # Stub only the agent and the exports. Exercise real copying, tar and restore.
+    gpgconf() { return 0; }
+    gpg() {
+        case "$1" in
+            --list-secret-keys) if [[ "$secret" == yes ]]; then echo "sec fixture"; fi ;;
+            *) echo fixture ;;
+        esac
+    }
+    mkdir -p "$GNUPGHOME" || return 1
+    echo fixture > "$GNUPGHOME/gpg.conf"
+    run_section backup_gpg "$dst" || return 1
+    secret=no
+    if run_section backup_gpg "$dst"; then return 1; fi
+    [[ -s "$dst/portable/secret-keys.asc" ]] || return 1
+    GPG_TARGET="$WORK_DIR/restored-keyring"
+    DRY_RUN=0
+    FULL_GNUPG=1
+    FROM_ARCHIVE=1
+    restore_gpg && cmp "$GNUPGHOME/gpg.conf" "$GPG_TARGET/gpg.conf"
+) > /dev/null
+
 expect_failed_step() (
     STEP_FAILED=0
     run_step "expected failure" false >/dev/null
-    [[ "$STEP_FAILED" -eq 1 ]]
+    [[ "$STEP_FAILED" -eq 1 && "$STEP_ERRORS" -eq 1 && "$STEP_WARN" -eq 0 ]]
 )
 
 expect_failed_eject() (
@@ -197,6 +272,11 @@ expect_logic 0 "backup: GPG and git flags compose" expect_backup_selection "0,1,
 expect_logic 1 "backup: unknown option is rejected" expect_backup_rejects_unknown_option
 expect_logic 0 "icloud: never fabricates CloudDocs root" expect_no_fake_icloud_root
 expect_logic 0 "icloud: creates Downloads shortcut" expect_icloud_downloads_link
+expect_logic 0 "vault: exclusive lock and release" expect_vault_lock
+expect_logic 0 "SSH: restore, rotation and key loss guard" expect_ssh_roundtrip
+expect_logic 0 "vault: only leftovers are cleaned up" expect_stale_work_removed
+expect_logic 0 "Git: reject empty profile" expect_profile_guard
+expect_logic 0 "GPG: archive restore and key loss guard" expect_gpg_roundtrip
 expect_logic 0 "failed step marks run failed" expect_failed_step
 expect_logic 0 "failed eject is propagated" expect_failed_eject
 expect_logic 0 "successful eject releases ownership" expect_successful_eject

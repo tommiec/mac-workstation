@@ -137,11 +137,14 @@ Recovery material lives in one encrypted sparsebundle:
 Every backup is verified after writing. Files are compared by checksum and
 relative path; missing, changed or unexpected payload files fail the run.
 Directory metadata and Finder's `.DS_Store` are ignored. GPG verification
-covers the source snapshot, `latest` and the extracted archive. A backup killed
-hard (power loss, `kill -9`) can leave a `.gpg-tmp.*` folder or a `.partial.*`
-file in the vault; they stay encrypted there and can be deleted by hand.
-Run one backup at a time: two overlapping runs would write to the same
-`latest` folders.
+covers the snapshot and extracted archive. Each verified section replaces its
+predecessor by rename, keeping one `.previous` copy. Restore falls back to it
+if interrupted between renames. Backup and restore share a lock on this Mac.
+On a new Mac, restore before backing up. Empty SSH selections, loss of all
+SSH private keys or GPG secret exports, and invalid Git profiles block the
+affected section. A single missing SSH key only gives a warning: it disappears
+from `.previous` at the next backup. Leftovers of a run that was killed hard
+stay encrypted in the vault and are removed by the next backup.
 
 The vault password is handled by macOS and is never read or logged by the
 scripts. After a successful backup, let iCloud Drive finish syncing before

@@ -279,23 +279,8 @@ git_profile_forges() {
         | sed -e 's/^forge\.//' -e 's/\.[^.]*$//' | sort -u
 }
 
-install_managed_git_identity() {
-    local forge forges url managed_rules key value
-
-    # A fresh Mac has no profile yet: 'mm restore' needs rsync, gpg and the mm
-    # command, so the installer necessarily runs before any profile can exist.
-    # Defer instead of failing — failing here would deadlock the bootstrap — and
-    # never invent an identity: not from the .example file, and never a global
-    # name or email. The safety keys in setup_git_global already guarantee that a
-    # machine in this state refuses to commit rather than guessing an address.
-    if [[ ! -f "$GIT_PROFILE_CONF" ]]; then
-        log_warn "Git identity deferred: restore git-profile.conf with 'mm restore --git-profile --apply'"
-        log_info "Until then git refuses every commit — fail-closed by design, see ~/Repositories/GIT.md"
-        return 0
-    fi
-
-    chmod 600 "$GIT_PROFILE_CONF" 2>/dev/null || true
-
+validate_git_profile() {
+    local GIT_PROFILE_CONF="$1" forge forges
     # Validate before changing anything: an unreadable, empty or incomplete
     # profile is a broken restore, not an instruction to drop every forge, and
     # must leave the working configuration intact.
@@ -316,6 +301,27 @@ install_managed_git_identity() {
             return 1
         fi
     done <<< "$forges"
+}
+
+install_managed_git_identity() {
+    local forge forges url managed_rules key value
+
+    # A fresh Mac has no profile yet: 'mm restore' needs rsync, gpg and the mm
+    # command, so the installer necessarily runs before any profile can exist.
+    # Defer instead of failing — failing here would deadlock the bootstrap — and
+    # never invent an identity: not from the .example file, and never a global
+    # name or email. The safety keys in setup_git_global already guarantee that a
+    # machine in this state refuses to commit rather than guessing an address.
+    if [[ ! -f "$GIT_PROFILE_CONF" ]]; then
+        log_warn "Git identity deferred: restore git-profile.conf with 'mm restore --git-profile --apply'"
+        log_info "Until then git refuses every commit — fail-closed by design, see ~/Repositories/GIT.md"
+        return 0
+    fi
+
+    chmod 600 "$GIT_PROFILE_CONF" 2>/dev/null || true
+
+    validate_git_profile "$GIT_PROFILE_CONF" || return 1
+    forges="$(git_profile_forges)" || return 1
 
     # Remove exactly what this function wrote before, so a forge or URL dropped
     # from the profile stops routing. Other values, even under the same
@@ -527,6 +533,25 @@ VAULT_NAME="Secrets"
 VAULT_SIZE="2g"
 VAULT_MOUNT_POINT=""
 VAULT_MOUNTED_BY_SCRIPT=0
+
+# Hold descriptor 9 through eject. A leftover lock file is harmless.
+lock_vault() {
+    mkdir -p "$LOG_DIR" || return 1
+    exec 9>>"$LOG_DIR/vault.lock" || return 1
+    if ! /usr/bin/lockf -t 0 9; then
+        echo "❌ Cannot lock vault. Check for another backup or restore." >&2
+        return 1
+    fi
+}
+
+# A hard stop between the two directory renames leaves only .previous.
+backup_source() {
+    if [[ ! -e "$1" && -d "$1.previous" ]]; then
+        printf '%s.previous\n' "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
 
 ensure_vault() {
     if [[ ! -d "$ICLOUD_DRIVE_ROOT" ]]; then
