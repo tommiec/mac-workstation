@@ -17,7 +17,7 @@ find ~/Library/Mobile\ Documents/com~apple~CloudDocs/Secure\ Vault -name '*.iclo
 ```bash
 mkdir -p ~/Repositories/dev
 git clone https://github.com/tommiec/mac-workstation.git ~/Repositories/dev/mac-workstation
-bash ~/Repositories/dev/mac-workstation/scripts/mm_install.sh
+bash ~/Repositories/dev/mac-workstation/scripts/mm_install.sh --skip-models
 ```
 
 A missing Git profile warning is expected: the profile is restored in step 4.

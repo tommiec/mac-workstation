@@ -75,8 +75,9 @@ reject invalid states.
 
 `mm install` manages Ollama through
 `~/Library/LaunchAgents/local.mac-manager.ollama.plist` and installs the models
-declared in `scripts/mm_common.sh`. The Ollama API has no authentication, so it
-listens on `127.0.0.1:11434` only: other devices on the network cannot reach it.
+declared in `scripts/mm_common.sh`. Use `mm install --skip-models` to defer the
+downloads. The Ollama API has no authentication, so it listens on
+`127.0.0.1:11434` only: other devices on the network cannot reach it.
 `mm doctor` fails if it is reachable beyond this Mac.
 
 `mm auto` restarts the service after an Ollama upgrade when the running server

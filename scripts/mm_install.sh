@@ -26,6 +26,14 @@
 set -o pipefail
 set -u
 
+SKIP_MODELS=0
+case "$*" in
+    "") ;;
+    --skip-models) SKIP_MODELS=1 ;;
+    -h|--help) echo "Usage: mm install [--skip-models]"; exit 0 ;;
+    *) echo "Usage: mm install [--skip-models]" >&2; exit 1 ;;
+esac
+
 REPO_ROOT="$HOME/Repositories/dev/mac-workstation"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
@@ -61,7 +69,7 @@ case "$1" in
     echo "  mm auto      # automated maintenance"
     echo "  mm maintain  # run maintenance now (includes one secrets-backup prompt)"
     echo "  mm backup    # back up SSH, GPG and git profile in one vault session"
-    echo "  mm install   # run setup"
+    echo "  mm install [--skip-models]  # run setup"
     echo "  mm doctor    # check setup health"
     echo "  mm selftest  # verify git hooks plus backup/restore safeguards"
     echo "  mm triage    # quick file/malware triage"
@@ -148,7 +156,9 @@ else
     log_error "Ollama Mac Manager service setup failed"
 fi
 
-if [[ "$OLLAMA_READY" -eq 1 ]]; then
+if [[ "$SKIP_MODELS" -eq 1 ]]; then
+    log_info "Ollama model downloads skipped"
+elif [[ "$OLLAMA_READY" -eq 1 ]]; then
     MODEL_PRESENT=0
     MODEL_INSTALLED=0
     MODEL_FAILED=0
