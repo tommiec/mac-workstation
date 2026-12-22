@@ -299,7 +299,7 @@ finish_backup() {
         echo "❌ Could not remove the unfinished archive: $GPG_PARTIAL" >&2
         status=1
     fi
-    finish_vault_run "mm_backup.sh" "$status"
+    finish_vault_run "mm_backup.sh" "$status" "$RUN_LOG"
 }
 
 main() {
@@ -314,6 +314,9 @@ main() {
     fi
 
     lock_vault || exit 1
+    RUN_LOG="$LOG_DIR/backup_$(date '+%Y-%m-%d_%H-%M-%S').log"
+    # tee must not inherit the vault lock on descriptor 9.
+    exec > >(tee -a "$RUN_LOG" 9>&-) 2>&1
     trap 'finish_backup "$?"' EXIT
 
     echo "── 🔐 Secrets backup ──"

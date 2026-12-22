@@ -593,9 +593,9 @@ vault_mount() {
 
 # EXIT-trap helper: preserve the run result unless ejecting fails.
 finish_vault_run() {
-    local script="$1" status="$2"
+    local script="$1" status="$2" log="${3:-}"
     vault_eject || status=1
-    record_script_result "$script" "$status"
+    record_script_result "$script" "$status" "$log"
     exit "$status"
 }
 
